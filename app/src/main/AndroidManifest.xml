@@ -28,7 +28,8 @@
              free rotation on phone. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:configChanges="keyboardHidden|keyboard|navigation|orientation|screenSize|smallestScreenSize|screenLayout|density|fontScale"
+            android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:launchMode="singleTask">
             <intent-filter>

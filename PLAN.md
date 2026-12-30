@@ -590,3 +590,28 @@ silhouette, 640x360 banner. UI: navy #0A1030, cyan accent, peach glow
 hint, solid surfaces, panel origin animation + shield toggle squash.
 
 Themes v0.2.2: Theme.kt palettes Ribbon/Ink/Paper/Forest/Sunset/Mono, UiStyle tokens applied at start, Settings picker with swatch dots, recreate with restoreUrl so page survives, contrast unit tests.
+
+### v0.2.3 (30 Dec 2026) — phone polish, TV untouched
+
+Sourabh verdict on v0.2.2: TV good, phone issues. Fixes: (1) true
+immersive fullscreen for HTML5 + native player: WindowInsetsController
+hide systemBars, BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE, cutout
+SHORT_EDGES, black window bg/status/nav in fullscreen (no theme strip),
+sensor-landscape from video aspect (HTML5 via JS videoWidth/Height,
+player via onVideoSizeChanged), portrait video respected, previous
+orientation/bars/chrome restored on exit; player fit/zoom toggle
+(RESIZE_MODE_FIT default). (2) Chrome auto-hide: PhonePolicy
+ChromeHidePolicy threshold state machine, touch+scrollY deltas (inner
+scrollers covered), 220ms animator translating bars while WebView
+margins shrink in sync (no jump), guarded while typing/find/panel/
+player/fullscreen/homepage, pull-refresh only with chrome shown.
+(3) Tab manager grid: snapshot bitmap of live tab only (hibernation
+kept), favicon/host/private/current, X + swipe-dismiss, new/private
+buttons, TabClosePolicy neighbour logic, last tab -> home.
+Audit fixes: address editor + local suggestions (none private),
+long-press link/image menu, reload->Stop, download % + open file,
+private chrome tint, Paper hardcoded-white text, 52dp targets,
+adjustResize + configChanges density/fontScale/keyboard/navigation,
+onConfigurationChanged relayout, theme recreate preserves full tab
+session (TabSession encode/decode), Back order editor>manager>player>
+panel(find clears)>fullscreen>history. Tests: +5 PhonePolicyTest.

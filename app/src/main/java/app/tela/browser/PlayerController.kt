@@ -47,6 +47,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.common.VideoSize
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import java.io.File
 
@@ -79,6 +81,8 @@ class PlayerController(
 
     private val playerView = PlayerView(context).apply {
         useController = false
+        // Fit by default: whole frame, black only from aspect mismatch.
+        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         setShutterBackgroundColor(Color.BLACK)
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -273,6 +277,36 @@ class PlayerController(
         setOnClickListener { toggleLandscape() }
     }
 
+    private var zoomed = false
+    private val fitButton = TextView(context).apply {
+        text = "Zoom"
+        setTextColor(Color.WHITE)
+        textSize = 13f
+        typeface = UiFonts.mediumOrDefault()
+        gravity = Gravity.CENTER
+        background = rounded(0xCC1B2340.toInt())
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        contentDescription = "Zoom to fill screen"
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(64), dp(16), 0) }
+        visibility = View.GONE
+        setOnClickListener {
+            zoomed = !zoomed
+            playerView.resizeMode = if (zoomed) {
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            text = if (zoomed) "Fit" else "Zoom"
+            contentDescription =
+                if (zoomed) "Fit whole video" else "Zoom to fill screen"
+            showOverlay()
+        }
+    }
+
     private fun updateFullscreenButtonLabel() {
         val landscape = context.resources.configuration.orientation ==
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
@@ -299,6 +333,7 @@ class PlayerController(
             if (!isTv) {
                 backButton.visibility = View.VISIBLE
                 fullscreenButton.visibility = View.VISIBLE
+                fitButton.visibility = View.VISIBLE
                 centerPlayButton.visibility = View.VISIBLE
                 updateFullscreenButtonLabel()
             }
@@ -307,7 +342,7 @@ class PlayerController(
             if (!overlayVisible) overlay.visibility = View.GONE
         }.start()
         if (!isTv) {
-            listOf(backButton, fullscreenButton, centerPlayButton).forEach { v ->
+            listOf(backButton, fullscreenButton, fitButton, centerPlayButton).forEach { v ->
                 v.animate().alpha(targetAlpha).setDuration(180).withEndAction {
                     if (!overlayVisible) v.visibility = View.GONE
                 }.start()
@@ -320,8 +355,8 @@ class PlayerController(
         val toLandscape = activity.resources.configuration.orientation !=
             android.content.res.Configuration.ORIENTATION_LANDSCAPE
         activity.requestedOrientation =
-            if (toLandscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (toLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         fullscreenButton.post { updateFullscreenButtonLabel() }
         showOverlay()
     }
@@ -334,6 +369,7 @@ class PlayerController(
     private fun installTouchControls() {
         if (isTv) return
         fullscreenButton.visibility = View.VISIBLE
+        fitButton.visibility = View.VISIBLE
         backButton.visibility = View.VISIBLE
         centerPlayButton.visibility = View.VISIBLE
         seekBar.setOnSeekBarChangeListener(
@@ -458,6 +494,7 @@ class PlayerController(
         container.addView(backButton)
         container.addView(centerPlayButton)
         container.addView(fullscreenButton)
+        container.addView(fitButton)
         installTouchControls()
         if (!isTv) {
             container.setOnApplyWindowInsetsListener { _, insets ->
@@ -481,6 +518,9 @@ class PlayerController(
                 (fullscreenButton.layoutParams as FrameLayout.LayoutParams).setMargins(
                     0, dp(16) + top, dp(16) + right, 0
                 )
+                (fitButton.layoutParams as FrameLayout.LayoutParams).setMargins(
+                    0, dp(64) + top, dp(16) + right, 0
+                )
                 overlay.setPadding(
                     dp(20) + left, dp(36), dp(20) + right, dp(20) + bottom
                 )
@@ -501,7 +541,27 @@ class PlayerController(
         val exoPlayer = buildPlayer(userAgent, cookie, candidate)
         player = exoPlayer
         playerView.player = exoPlayer
+        zoomed = false
+        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+        fitButton.text = "Zoom"
         exoPlayer.addListener(object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (isTv) return
+                val activity = context as? Activity ?: return
+                // Movies go landscape by themselves; vertical video
+                // is never forced sideways.
+                when (OrientationPolicy.forVideo(
+                    videoSize.width, videoSize.height
+                )) {
+                    OrientationPolicy.Choice.SENSOR_LANDSCAPE ->
+                        activity.requestedOrientation =
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    OrientationPolicy.Choice.SENSOR_PORTRAIT ->
+                        activity.requestedOrientation =
+                            ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    OrientationPolicy.Choice.KEEP -> {}
+                }
+            }
             override fun onPlayerError(error: PlaybackException) {
                 bufferingView.visibility = View.GONE
                 bufferingSpinner.visibility = View.GONE

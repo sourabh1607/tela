@@ -53,6 +53,11 @@ class Store(context: Context) {
         get() = prefs.getString(KEY_RESTORE_URL, "") ?: ""
         set(value) = prefs.edit().putString(KEY_RESTORE_URL, value).apply()
 
+    /** Serialised tab session, set only across a theme-switch recreate. */
+    var restoreTabs: String
+        get() = prefs.getString(KEY_RESTORE_TABS, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_RESTORE_TABS, value).apply()
+
     var searchEngine: SearchEngine
         get() = try {
             SearchEngine.valueOf(prefs.getString(KEY_SEARCH, SearchEngine.GOOGLE.name)!!)
@@ -284,6 +289,7 @@ class Store(context: Context) {
         private const val KEY_SHIELD = "shield"
         private const val KEY_THEME = "theme"
         private const val KEY_RESTORE_URL = "restore_url"
+        private const val KEY_RESTORE_TABS = "restore_tabs"
         private const val KEY_SEARCH = "search_engine"
         private const val KEY_DESKTOP_UA = "desktop_ua"
         private const val KEY_QUALITY_CAP = "quality_cap"

@@ -3,9 +3,15 @@ package app.tela.browser
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
+import android.animation.ValueAnimator
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Outline
@@ -32,8 +38,10 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import android.webkit.CookieManager
@@ -58,6 +66,8 @@ import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.text.Editable
+import android.text.TextWatcher
 import androidx.media3.common.util.UnstableApi
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -114,6 +124,23 @@ class MainActivity : Activity() {
     private var findMatchSummary = ""
     private var delayedCosmeticPass: Runnable? = null
     private lateinit var panelTitle: TextView
+    private lateinit var tabManagerContainer: FrameLayout
+    private lateinit var tabGrid: GridLayout
+    private lateinit var tabManagerTitle: TextView
+    private lateinit var addressEditorContainer: FrameLayout
+    private lateinit var addressInput: EditText
+    private lateinit var suggestionRows: LinearLayout
+    // Phone chrome auto-hide state (fraction 0 = shown, 1 = hidden).
+    private var chromeVisible = true
+    private var chromeFraction = 0f
+    private var chromeAnimator: ValueAnimator? = null
+    private var chromeScrollAccum = 0
+    private var lastTouchY = -1f
+    private var findControlsOpen = false
+    private var pageLoading = false
+    // Orientation/immersive saved state for fullscreen video (phone).
+    private var savedOrientation: Int? = null
+    private var immersiveActive = false
     private lateinit var panelSubtitle: TextView
     private lateinit var panelRows: LinearLayout
 
@@ -182,7 +209,11 @@ class MainActivity : Activity() {
     private data class Tab(
         var url: String,
         var title: String,
-        var incognito: Boolean = false
+        var incognito: Boolean = false,
+        // Cached thumbnail of the live page for the tab grid. Only the
+        // current tab is ever rendered; hibernated tabs keep just this
+        // small bitmap, never a second WebView.
+        var snapshot: Bitmap? = null
     )
 
     private val tabs = mutableListOf(Tab("about:blank", "Home"))
@@ -222,6 +253,8 @@ class MainActivity : Activity() {
             webView.resumeTimers()
             webView.onResume()
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            exitVideoOrientation()
+            setChromeVisible(true, animate = false)
             webView.requestFocus()
         }
         AdBlocker.init(this, store)
@@ -233,8 +266,13 @@ class MainActivity : Activity() {
         registerBackCallback()
 
         val intentUrl = intent?.dataString
+        val session = TabSession.decode(store.restoreTabs)
+        if (session != null) store.restoreTabs = ""
         if (!intentUrl.isNullOrBlank()) {
+            if (session != null) restoreSession(session, openCurrent = false)
             openUrl(intentUrl)
+        } else if (session != null) {
+            restoreSession(session, openCurrent = true)
         } else if (store.restoreUrl.isNotBlank()) {
             val restore = store.restoreUrl
             store.restoreUrl = ""
@@ -295,6 +333,20 @@ class MainActivity : Activity() {
         if (!player.isActive) webView.onResume()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isTv) {
+            // Panel sheet height + tab grid columns follow orientation;
+            // page, tabs and scroll are untouched (no recreate).
+            (panelCard.layoutParams as FrameLayout.LayoutParams).height =
+                (resources.displayMetrics.heightPixels * 0.78f).toInt()
+            panelCard.requestLayout()
+            if (tabManagerVisible) rebuildTabGrid()
+            applyChromeFraction()
+            root.requestApplyInsets()
+        }
+    }
+
     override fun onDestroy() {
         unregisterBackCallback()
         handler.removeCallbacksAndMessages(null)
@@ -304,9 +356,9 @@ class MainActivity : Activity() {
     }
 
     private fun appVersionName(): String = try {
-        packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.2"
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.3"
     } catch (e: Throwable) {
-        "0.2.2"
+            "0.2.3"
     }
 
     // ---- UI construction -----------------------------------------------------
@@ -404,10 +456,7 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         root = FrameLayout(this).apply {
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF0E1430.toInt(), BG, 0xFF05070D.toInt())
-            )
+            setBackgroundColor(BG)
         }
         root.addView(
             GlowView(this),
@@ -468,7 +517,7 @@ class MainActivity : Activity() {
         val heading = TextView(this).apply {
             text = if (isTv) "What do you want to watch?"
                 else "What do you want to browse?"
-            setTextColor(Color.WHITE)
+            setTextColor(TEXT)
             textSize = if (isTv) 36f else 26f
             gravity = Gravity.CENTER
             letterSpacing = -0.02f
@@ -479,11 +528,11 @@ class MainActivity : Activity() {
             contentDescription = "Search or address"
             hint = "Search ${store.searchEngine.label} or type an address"
             setHintTextColor(MUTED)
-            setTextColor(Color.WHITE)
+            setTextColor(TEXT)
             textSize = if (isTv) 19f else 16.5f
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_GO
-            background = focusableBackground(radius = 999)
+            background = if (isTv) focusableBackground(radius = 999) else UiStyle.roundedStrokeDp(this@MainActivity, CARD, UiStyle.BORDER_SUBTLE, radius = 999, strokeWidthDp = 1f)
             val icon = UiStyle.icon(this@MainActivity, R.drawable.ic_search, MUTED, 20)
             setCompoundDrawables(icon, null, null, null)
             compoundDrawablePadding = dp(12)
@@ -597,7 +646,7 @@ class MainActivity : Activity() {
             iconRes = R.drawable.ic_reload,
             iconTint = TEXT,
             iconSizeDp = 20
-        ) { webView.reload() }
+        ) { if (pageLoading) webView.stopLoading() else webView.reload() }
         reloadButton.contentDescription = "Reload"
         lockView = ImageView(this).apply {
             setImageDrawable(UiStyle.icon(this@MainActivity, R.drawable.ic_lock, GREEN, 16))
@@ -622,11 +671,11 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 .apply { setMargins(dp(4), dp(2), dp(4), dp(2)) }
             if (isTv) focusScale(this, 1.01f)
-            setOnClickListener { showAddressDialog() }
+            setOnClickListener { showAddressEditor() }
         }
         shieldButton = barButton(label = if (isTv) "Shield on" else "") { squash(shieldButton); toggleShieldForCurrentSite() }
         shieldButton.contentDescription = "Shield"
-        tabsButton = barButton(label = if (isTv) "Tabs" else "1") { showTabsDialog() }
+        tabsButton = barButton(label = if (isTv) "Tabs" else "1") { showTabManager() }
         tabsButton.contentDescription = "Tabs"
         val menuButton = barButton(
             label = if (isTv) "Menu" else "",
@@ -659,48 +708,66 @@ class MainActivity : Activity() {
             topBar.addView(tabsButton)
             topBar.addView(menuButton)
         } else {
-            // Phone chrome: clean address bar on top (lock + host +
-            // reload), thumb toolbar at the bottom (back, forward,
-            // tabs badge, shield, menu). Always visible.
-            topBar.background = UiStyle.roundedStrokeDp(
-                this@MainActivity, 0xF5101624.toInt(), UiStyle.BORDER_SUBTLE,
-                radius = 0, strokeWidthDp = 0.75f
-            )
+            // Phone omnibox: full-width bar anchored to the top chrome
+            // (theme surface + hairline divider), rounded pill field
+            // inside it matching the homepage search pill, reload at
+            // the end, thin progress line on the bar's bottom edge.
+            topBar.orientation = LinearLayout.VERTICAL
+            topBar.setBackgroundColor(UiStyle.SURFACE)
+            topBar.elevation = dp(3).toFloat()
             topBar.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP
             )
-            topBar.setPadding(dp(8), dp(8), dp(8), dp(8))
+            topBar.setPadding(0, 0, 0, 0)
+            val omniRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(6), dp(8))
+            }
             val pillRow = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(48)
                 background = UiStyle.roundedStrokeDp(
-                    this@MainActivity, CARD, UiStyle.BORDER, radius = 999, strokeWidthDp = 1f
+                    this@MainActivity, CARD, UiStyle.BORDER_SUBTLE,
+                    radius = 999, strokeWidthDp = 1f
                 )
+                elevation = dp(1).toFloat()
                 layoutParams = LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-                ).apply { setMargins(dp(4), 0, dp(4), 0) }
-                setPadding(dp(4), dp(1), dp(4), dp(1))
+                )
+                setPadding(dp(10), dp(2), dp(6), dp(2))
                 addressView.background = null
-                addressView.setPadding(dp(6), dp(9), dp(12), dp(9))
+                addressView.textSize = 15f
+                addressView.setPadding(dp(6), dp(12), dp(12), dp(12))
                 addView(lockView)
                 addView(addressView)
             }
-            topBar.addView(pillRow)
-            topBar.addView(reloadButton)
+            reloadButton.layoutParams =
+                LinearLayout.LayoutParams(dp(52), dp(52))
+            omniRow.addView(pillRow)
+            omniRow.addView(reloadButton)
+            topBar.addView(omniRow)
+            topBar.addView(View(this).apply {
+                setBackgroundColor(UiStyle.BORDER_SUBTLE)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                )
+            })
             for (button in listOf(backButton, forwardButton, tabsButton,
                 shieldButton, menuButton)) {
                 button.layoutParams = LinearLayout.LayoutParams(
-                    0, dp(46), 1f
+                    0, dp(52), 1f
                 ).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
                 if (button === tabsButton) {
                     button.gravity = Gravity.CENTER
                     button.setPadding(0, 0, 0, 0)
                 } else {
-                    // Center top drawable (22dp) inside 46dp height.
+                    // Center top drawable (22dp) inside 52dp height.
                     button.gravity = Gravity.CENTER_HORIZONTAL
-                    button.setPadding(0, dp(12), 0, 0)
+                    button.setPadding(0, dp(15), 0, 0)
                 }
                 bottomBar.addView(button)
             }
@@ -723,7 +790,14 @@ class MainActivity : Activity() {
             }
             visibility = View.GONE
         }
-        browserContainer.addView(progressBar)
+        if (isTv) {
+            browserContainer.addView(progressBar)
+        } else {
+            progressBar.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(2)
+            )
+            topBar.addView(progressBar)
+        }
 
         streamChip = Button(this).apply {
             text = "Play in player"
@@ -840,7 +914,7 @@ class MainActivity : Activity() {
             })
         }
         panelTitle = TextView(this).apply {
-            setTextColor(Color.WHITE)
+            setTextColor(TEXT)
             textSize = if (isTv) 24f else 21f
             typeface = UiFonts.semiBoldOrDefault()
             letterSpacing = -0.01f
@@ -921,6 +995,22 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
+        buildTabManager()
+        buildAddressEditor()
+        root.addView(
+            tabManagerContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        root.addView(
+            addressEditorContainer,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
         root.addView(playerContainer)
         root.addView(fullscreenContainer)
         if (!isTv) {
@@ -955,10 +1045,7 @@ class MainActivity : Activity() {
             dp(20) + insetLeft, dp(16) + insetTop,
             dp(20) + insetRight, dp(14) + insetBottom
         )
-        topBar.setPadding(
-            dp(8) + insetLeft, dp(8) + insetTop,
-            dp(8) + insetRight, dp(8)
-        )
+        topBar.setPadding(insetLeft, insetTop, insetRight, 0)
         bottomBar.setPadding(
             dp(6) + insetLeft, dp(4),
             dp(6) + insetRight, dp(4) + insetBottom
@@ -967,14 +1054,16 @@ class MainActivity : Activity() {
             dp(20) + insetLeft, dp(10),
             dp(20) + insetRight, dp(14) + insetBottom
         )
-        (progressBar.layoutParams as FrameLayout.LayoutParams).topMargin = insetTop + dp(56)
-        (streamChip.layoutParams as FrameLayout.LayoutParams).bottomMargin = insetBottom + dp(72)
-        if (::webView.isInitialized) {
-            (webView.layoutParams as FrameLayout.LayoutParams).apply {
-                topMargin = insetTop + dp(58)
-                bottomMargin = insetBottom + dp(54)
-            }
-            webView.requestLayout()
+        applyChromeFraction()
+        if (::tabManagerContainer.isInitialized) {
+            tabManagerContainer.setPadding(
+                insetLeft, insetTop, insetRight, insetBottom
+            )
+        }
+        if (::addressEditorContainer.isInitialized) {
+            addressEditorContainer.setPadding(
+                insetLeft, insetTop, insetRight, 0
+            )
         }
     }
 
@@ -998,6 +1087,812 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- Phone chrome auto-hide -------------------------------------------
+
+    private val chromeGuarded: Boolean
+        get() = isTv || !browsing || panelVisible || player.isActive ||
+            fullscreenView != null || findControlsOpen ||
+            (::addressEditorContainer.isInitialized &&
+                addressEditorContainer.visibility == View.VISIBLE) ||
+            (::tabManagerContainer.isInitialized &&
+                tabManagerContainer.visibility == View.VISIBLE)
+
+    /** Position chrome + content for [chromeFraction] (0 shown, 1 hidden).
+     *  Content margins shrink in sync, so the page grows smoothly into
+     *  the freed space instead of jumping (Chrome-style viewport resize). */
+    private fun applyChromeFraction() {
+        if (isTv) return
+        val f = chromeFraction
+        val topH = if (topBar.height > 0) topBar.height else insetTop + dp(58)
+        val bottomH = if (bottomBar.height > 0) bottomBar.height else insetBottom + dp(60)
+        topBar.translationY = -topH * f
+        bottomBar.translationY = bottomH * f
+        topBar.visibility = if (f >= 1f) View.INVISIBLE else View.VISIBLE
+        bottomBar.visibility = if (f >= 1f) View.INVISIBLE else View.VISIBLE
+        if (progressBar.layoutParams is FrameLayout.LayoutParams) {
+            (progressBar.layoutParams as FrameLayout.LayoutParams).topMargin =
+                insetTop + (dp(56) * (1f - f)).toInt()
+            progressBar.requestLayout()
+        }
+        (streamChip.layoutParams as FrameLayout.LayoutParams).bottomMargin =
+            insetBottom + dp(24) + (dp(48) * (1f - f)).toInt()
+        streamChip.requestLayout()
+        if (::webView.isInitialized) {
+            (webView.layoutParams as FrameLayout.LayoutParams).apply {
+                topMargin = insetTop + (dp(58) * (1f - f)).toInt()
+                bottomMargin = insetBottom + (dp(60) * (1f - f)).toInt()
+            }
+            webView.requestLayout()
+        }
+    }
+
+    private fun setChromeVisible(visible: Boolean, animate: Boolean = true) {
+        if (isTv) return
+        chromeVisible = visible
+        chromeScrollAccum = 0
+        val target = if (visible) 0f else 1f
+        chromeAnimator?.cancel()
+        if (!animate || chromeFraction == target) {
+            chromeFraction = target
+            applyChromeFraction()
+            return
+        }
+        chromeAnimator = ValueAnimator.ofFloat(chromeFraction, target).apply {
+            duration = 220
+            interpolator = android.view.animation.DecelerateInterpolator()
+            addUpdateListener {
+                chromeFraction = it.animatedValue as Float
+                applyChromeFraction()
+            }
+            start()
+        }
+    }
+
+    /** Feed a scroll delta (positive = scrolled down) into the policy. */
+    private fun onPhoneScroll(dy: Int) {
+        if (chromeGuarded) return
+        chromeScrollAccum += dy
+        val next = ChromeHidePolicy.nextVisible(
+            chromeVisible, chromeScrollAccum, webView.scrollY
+        )
+        if (next != chromeVisible) setChromeVisible(next)
+        else if (webView.scrollY <= 0 && !chromeVisible) setChromeVisible(true)
+    }
+
+    // ---- Fullscreen orientation + true immersive (phone) -------------------
+
+    private fun applyImmersive(on: Boolean) {
+        if (isTv) return
+        val window = window
+        if (Build.VERSION.SDK_INT >= 28) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (on) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
+        }
+        if (on) {
+            window.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(Color.BLACK)
+            )
+            window.statusBarColor = Color.BLACK
+            window.navigationBarColor = Color.BLACK
+        } else {
+            window.setBackgroundDrawable(
+                android.graphics.drawable.ColorDrawable(BG)
+            )
+            window.statusBarColor = BG
+            window.navigationBarColor = BG
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(!on)
+            window.insetsController?.let { controller ->
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (on) {
+                    controller.hide(WindowInsets.Type.systemBars())
+                } else {
+                    controller.show(WindowInsets.Type.systemBars())
+                }
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (on) {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            } else {
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            }
+        }
+        immersiveActive = on
+    }
+
+    /** Enter video fullscreen: immersive + orientation from aspect.
+     *  Saves the previous orientation exactly once. TV: no-op. */
+    private fun enterVideoOrientation(videoWidth: Int, videoHeight: Int) {
+        if (isTv) return
+        if (savedOrientation == null) savedOrientation = requestedOrientation
+        applyImmersive(true)
+        setChromeVisible(false, animate = false)
+        when (OrientationPolicy.forVideo(videoWidth, videoHeight)) {
+            OrientationPolicy.Choice.SENSOR_LANDSCAPE ->
+                requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            OrientationPolicy.Choice.SENSOR_PORTRAIT ->
+                requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            OrientationPolicy.Choice.KEEP -> {
+                // Unknown/square aspect: movies are usually landscape,
+                // but never force a possibly-portrait video sideways
+                // on a guess. Immersive still applies.
+            }
+        }
+    }
+
+    /** Exit: restore bars, cutout, window colours, orientation, chrome. */
+    private fun exitVideoOrientation() {
+        if (isTv) return
+        applyImmersive(false)
+        savedOrientation?.let { requestedOrientation = it }
+        savedOrientation = null
+        if (browsing) setChromeVisible(true, animate = false)
+        // Insets re-apply via the root listener once bars return.
+        root.requestApplyInsets()
+    }
+
+    // ---- Tab session (theme recreate) + snapshots ---------------------------
+
+    private fun restoreSession(
+        session: Triple<List<SavedTab>, Int, Boolean>,
+        openCurrent: Boolean
+    ) {
+        tabs.clear()
+        tabs.addAll(session.first.map { Tab(it.url, it.title, it.incognito) })
+        currentTab = session.second
+        if (openCurrent && session.third) {
+            val url = tabs[currentTab].url
+            if (url == "about:blank") showHome() else openUrl(url)
+        } else if (openCurrent) {
+            showHome()
+        }
+        updateShieldButton()
+    }
+
+    private fun captureTabSnapshot() {
+        if (isTv || !browsing || !::webView.isInitialized) return
+        if (webView.width <= 0 || webView.height <= 0) return
+        try {
+            val scale = 360f / webView.width
+            val bmp = Bitmap.createBitmap(
+                360, (webView.height * scale).toInt().coerceIn(120, 640),
+                Bitmap.Config.ARGB_8888
+            )
+            val canvas = Canvas(bmp)
+            canvas.scale(scale, scale)
+            webView.draw(canvas)
+            tabs.getOrNull(currentTab)?.snapshot = bmp
+        } catch (e: Throwable) {
+            // Thumbnail is cosmetic; never break navigation for it.
+        }
+    }
+
+    private fun newTab(incognito: Boolean) {
+        if (browsing) {
+            captureTabSnapshot()
+            webView.url?.let { tabs[currentTab].url = it }
+        }
+        tabs.add(
+            Tab(
+                "about:blank",
+                if (incognito) "Private" else "Home",
+                incognito = incognito
+            )
+        )
+        currentTab = tabs.lastIndex
+        hideTabManager()
+        showHome()
+        updateShieldButton()
+        if (incognito) {
+            Toast.makeText(
+                this,
+                "Private tab: no history, no cache. Cookies are still " +
+                    "shared (WebView limit).",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // ---- Chrome-like tab manager (phone) ------------------------------------
+
+    private fun buildTabManager() {
+        tabManagerContainer = FrameLayout(this).apply {
+            setBackgroundColor(BG)
+            visibility = View.GONE
+            isClickable = true
+        }
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(12), dp(8))
+        }
+        tabManagerTitle = TextView(this).apply {
+            setTextColor(TEXT)
+            textSize = 22f
+            typeface = UiFonts.semiBoldOrDefault()
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        val newPrivateBtn = barButton(
+            iconRes = R.drawable.ic_incognito, iconTint = TEXT, iconSizeDp = 22
+        ) { newTab(incognito = true) }
+        newPrivateBtn.contentDescription = "New private tab"
+        newPrivateBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        val newTabBtn = barButton(
+            iconRes = R.drawable.ic_plus, iconTint = TEXT, iconSizeDp = 22
+        ) { newTab(incognito = false) }
+        newTabBtn.contentDescription = "New tab"
+        newTabBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        val doneBtn = barButton(
+            iconRes = R.drawable.ic_close, iconTint = TEXT, iconSizeDp = 22
+        ) { hideTabManager() }
+        doneBtn.contentDescription = "Close tab manager"
+        doneBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
+        header.addView(tabManagerTitle)
+        header.addView(newPrivateBtn)
+        header.addView(newTabBtn)
+        header.addView(doneBtn)
+        tabGrid = GridLayout(this).apply {
+            columnCount = 2
+            alignmentMode = GridLayout.ALIGN_BOUNDS
+        }
+        val scroll = ScrollView(this).apply {
+            addView(tabGrid)
+            isVerticalScrollBarEnabled = false
+            clipToPadding = false
+            setPadding(dp(12), dp(6), dp(12), dp(20))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        column.addView(header)
+        column.addView(scroll)
+        tabManagerContainer.addView(column)
+    }
+
+    private val tabManagerVisible: Boolean
+        get() = ::tabManagerContainer.isInitialized &&
+            tabManagerContainer.visibility == View.VISIBLE
+
+    private fun showTabManager() {
+        if (isTv) {
+            showTabsDialog()
+            return
+        }
+        captureTabSnapshot()
+        if (browsing) webView.url?.let { tabs[currentTab].url = it }
+        rebuildTabGrid()
+        tabManagerContainer.visibility = View.VISIBLE
+        tabManagerContainer.alpha = 0f
+        tabManagerContainer.animate().alpha(1f).setDuration(180).start()
+    }
+
+    private fun hideTabManager() {
+        if (::tabManagerContainer.isInitialized) {
+            tabManagerContainer.visibility = View.GONE
+        }
+    }
+
+    private fun rebuildTabGrid() {
+        tabManagerTitle.text = "Tabs · ${tabs.size}"
+        tabGrid.removeAllViews()
+        val widthDp = resources.displayMetrics.widthPixels /
+            resources.displayMetrics.density
+        val landscape = resources.configuration.orientation ==
+            Configuration.ORIENTATION_LANDSCAPE
+        tabGrid.columnCount = if (landscape) 3 else 2
+        val cardDp = ((widthDp - 24 - tabGrid.columnCount * 16) /
+            tabGrid.columnCount).toInt().coerceAtLeast(120)
+        tabs.forEachIndexed { index, tab ->
+            tabGrid.addView(tabCard(index, tab, cardDp))
+        }
+        UiFonts.apply(tabGrid)
+    }
+
+    private fun tabCard(index: Int, tab: Tab, cardDp: Int): View {
+        val current = index == currentTab
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = UiStyle.roundedStrokeDp(
+                this@MainActivity,
+                if (tab.incognito) UiStyle.SURFACE else CARD,
+                if (current) ACCENT else UiStyle.BORDER,
+                radius = 18,
+                strokeWidthDp = if (current) 2f else 1f
+            )
+            elevation = dp(3).toFloat()
+            layoutParams = GridLayout.LayoutParams().apply {
+                width = dp(cardDp)
+                height = dp(196)
+                setMargins(dp(8), dp(8), dp(8), dp(8))
+            }
+            contentDescription =
+                "Tab ${index + 1}: ${tab.title.ifBlank { Urls.hostOf(tab.url) }}" +
+                    if (tab.incognito) " (private)" else ""
+        }
+        // Header row: favicon, host, close X (48dp target).
+        val head = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(6), dp(2), dp(2))
+        }
+        val favicon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+            setImageDrawable(
+                UiStyle.icon(
+                    this@MainActivity,
+                    if (tab.incognito) R.drawable.ic_incognito
+                    else R.drawable.ic_search,
+                    MUTED, 18
+                )
+            )
+        }
+        if (!tab.incognito && tab.url != "about:blank") {
+            Favicons.load(this, Urls.hostOf(tab.url), favicon)
+        }
+        val host = TextView(this).apply {
+            text = when {
+                tab.incognito -> "Private"
+                tab.url == "about:blank" -> "Home"
+                else -> Urls.hostOf(tab.url).removePrefix("www.")
+            }
+            setTextColor(if (tab.incognito) ACCENT else MUTED)
+            textSize = 12.5f
+            setSingleLine(true)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        }
+        val close = barButton(
+            iconRes = R.drawable.ic_close, iconTint = MUTED, iconSizeDp = 18
+        ) { closeTabAt(index, fromManager = true) }
+        close.contentDescription = "Close tab ${index + 1}"
+        close.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        head.addView(favicon)
+        head.addView(host)
+        head.addView(close)
+        card.addView(head)
+        val title = TextView(this).apply {
+            text = tab.title.ifBlank {
+                if (tab.url == "about:blank") "New tab"
+                else Urls.hostOf(tab.url)
+            }
+            setTextColor(TEXT)
+            textSize = 14.5f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(12), 0, dp(12), dp(8))
+        }
+        card.addView(title)
+        // Snapshot or letter placeholder. Only the live tab is ever
+        // rendered; this is a cached bitmap, not another WebView.
+        val preview = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            ).apply { setMargins(dp(10), 0, dp(10), dp(10)) }
+            background = UiStyle.roundedStrokeDp(
+                this@MainActivity, UiStyle.SURFACE, UiStyle.BORDER_SUBTLE,
+                radius = 12, strokeWidthDp = 1f
+            )
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(
+                        0, 0, view.width, view.height, dp(12).toFloat()
+                    )
+                }
+            }
+        }
+        val snapshot = tab.snapshot
+        if (snapshot != null && !snapshot.isRecycled) {
+            preview.addView(ImageView(this).apply {
+                setImageBitmap(snapshot)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            })
+        } else {
+            preview.addView(TextView(this).apply {
+                text = tab.title.take(1).uppercase()
+                    .ifBlank { "T" }
+                setTextColor(MUTED)
+                textSize = 34f
+                gravity = Gravity.CENTER
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            })
+        }
+        if (current) {
+            preview.addView(pill("Current", UiStyle.GREEN_BG, GREEN).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM or Gravity.START
+                ).apply { setMargins(dp(8), 0, 0, dp(8)) }
+            })
+        }
+        card.addView(preview)
+        // Tap to switch; horizontal swipe dismisses (Chrome-like).
+        var downX = 0f
+        var downY = 0f
+        var swiping = false
+        card.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX; downY = event.rawY; swiping = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!swiping && kotlin.math.abs(dx) > dp(24) &&
+                        kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f
+                    ) {
+                        swiping = true
+                        view.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    if (swiping) {
+                        view.translationX = dx
+                        view.alpha = 1f - (kotlin.math.abs(dx) /
+                            (view.width * 1.2f)).coerceIn(0f, 0.7f)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val dx = event.rawX - downX
+                    when {
+                        swiping && kotlin.math.abs(dx) > view.width * 0.35f -> {
+                            view.animate()
+                                .translationX(
+                                    if (dx > 0) view.width.toFloat()
+                                    else -view.width.toFloat()
+                                )
+                                .alpha(0f).setDuration(160)
+                                .withEndAction {
+                                    closeTabAt(index, fromManager = true)
+                                }.start()
+                        }
+                        swiping -> view.animate().translationX(0f).alpha(1f)
+                            .setDuration(160).start()
+                        else -> {
+                            hideTabManager()
+                            switchToTab(index)
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    view.animate().translationX(0f).alpha(1f)
+                        .setDuration(160).start()
+                    true
+                }
+                else -> false
+            }
+        }
+        return card
+    }
+
+    // ---- Address editor with local suggestions (phone) -----------------------
+
+    private fun buildAddressEditor() {
+        addressEditorContainer = FrameLayout(this).apply {
+            setBackgroundColor(0x99000000.toInt())
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { hideAddressEditor() }
+        }
+        val sheet = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(UiStyle.SURFACE)
+            elevation = dp(8).toFloat()
+            setPadding(dp(12), dp(10), dp(8), dp(8))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+            isClickable = true
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        addressInput = EditText(this).apply {
+            hint = "Search or type an address"
+            setHintTextColor(MUTED)
+            setTextColor(TEXT)
+            textSize = 16.5f
+            setSingleLine(true)
+            imeOptions = EditorInfo.IME_ACTION_GO
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_URI or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            background = UiStyle.roundedStrokeDp(
+                this@MainActivity, CARD, ACCENT, radius = 999, strokeWidthDp = 1.5f
+            )
+            setPadding(dp(20), dp(13), dp(52), dp(13))
+            if (Build.VERSION.SDK_INT >= 29) {
+                setTextCursorDrawable(GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    setColor(ACCENT)
+                    setSize(dp(2), dp(20))
+                })
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO) {
+                    submitAddressInput()
+                    true
+                } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int
+                ) {}
+                override fun onTextChanged(
+                    s: CharSequence?, a: Int, b: Int, c: Int
+                ) { refreshSuggestions(s?.toString() ?: "") }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        val cancel = TextView(this).apply {
+            text = "Cancel"
+            setTextColor(ACCENT)
+            textSize = 15f
+            typeface = UiFonts.mediumOrDefault()
+            gravity = Gravity.CENTER
+            minimumHeight = dp(52)
+            setPadding(dp(10), 0, dp(10), 0)
+            isClickable = true
+            contentDescription = "Cancel editing address"
+            setOnClickListener { hideAddressEditor() }
+        }
+        // Clear (x) lives inside the pill, shown only with text.
+        val clearBtn = barButton(
+            iconRes = R.drawable.ic_close, iconTint = MUTED, iconSizeDp = 18
+        ) {
+            addressInput.setText("")
+            addressInput.requestFocus()
+        }
+        clearBtn.contentDescription = "Clear address"
+        clearBtn.layoutParams = FrameLayout.LayoutParams(
+            dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL
+        ).apply { marginEnd = dp(2) }
+        clearBtn.visibility = View.GONE
+        addressInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                clearBtn.visibility =
+                    if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        val pillFrame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+            addView(addressInput)
+            addView(clearBtn)
+        }
+        row.addView(pillFrame)
+        row.addView(cancel)
+        suggestionRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        sheet.addView(row)
+        sheet.addView(suggestionRows)
+        addressEditorContainer.addView(sheet)
+    }
+
+    private fun refreshSuggestions(query: String) {
+        if (!::suggestionRows.isInitialized) return
+        suggestionRows.removeAllViews()
+        // Private tabs get no history suggestions.
+        val history = if (currentTabIncognito) emptyList()
+        else store.history().map { it.title to it.url }
+        val bookmarks = store.bookmarks().map { it.title to it.url }
+        for ((title, url) in SuggestionPolicy.suggest(query, bookmarks, history)) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                minimumHeight = dp(56)
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                background = UiStyle.focusableBackground(
+                    this@MainActivity, radius = 12,
+                    normalFill = Color.TRANSPARENT,
+                    normalStroke = Color.TRANSPARENT,
+                    focusFill = CARD_FOCUS, focusStroke = ACCENT
+                )
+                isClickable = true
+                setOnClickListener {
+                    hideAddressEditor()
+                    openUrl(url)
+                }
+                val favicon = ImageView(this@MainActivity).apply {
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+                    setImageDrawable(
+                        UiStyle.icon(
+                            this@MainActivity, R.drawable.ic_search, MUTED, 18
+                        )
+                    )
+                }
+                Favicons.load(this@MainActivity, Urls.hostOf(url), favicon)
+                addView(favicon)
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(14), 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(
+                        0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                    )
+                    addView(TextView(this@MainActivity).apply {
+                        text = title.ifBlank { Urls.hostOf(url) }
+                        setTextColor(TEXT)
+                        textSize = 15f
+                        setSingleLine(true)
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = Urls.hostOf(url).removePrefix("www.")
+                        setTextColor(MUTED)
+                        textSize = 12.5f
+                        setSingleLine(true)
+                    })
+                })
+            }
+            suggestionRows.addView(row)
+        }
+        UiFonts.apply(suggestionRows)
+    }
+
+    private fun showAddressEditor() {
+        if (isTv) {
+            showAddressDialog()
+            return
+        }
+        setChromeVisible(true, animate = false)
+        addressInput.setText(webView.url ?: currentPageUrl)
+        addressInput.selectAll()
+        refreshSuggestions("")
+        addressEditorContainer.visibility = View.VISIBLE
+        // Search expand: sheet settles down, field grows to full width.
+        val sheet = addressEditorContainer.getChildAt(0)
+        sheet.translationY = -dp(16).toFloat()
+        sheet.alpha = 0f
+        sheet.animate().translationY(0f).alpha(1f).setDuration(200).start()
+        addressInput.scaleX = 0.97f
+        addressInput.animate().scaleX(1f).setDuration(200).start()
+        addressInput.requestFocus()
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+            as? InputMethodManager
+        addressInput.post {
+            imm?.showSoftInput(addressInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun hideAddressEditor() {
+        if (!::addressEditorContainer.isInitialized) return
+        addressEditorContainer.visibility = View.GONE
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+            as? InputMethodManager
+        imm?.hideSoftInputFromWindow(addressInput.windowToken, 0)
+    }
+
+    private val addressEditorVisible: Boolean
+        get() = ::addressEditorContainer.isInitialized &&
+            addressEditorContainer.visibility == View.VISIBLE
+
+    private fun submitAddressInput() {
+        val text = addressInput.text.toString()
+        hideAddressEditor()
+        if (text.isNotBlank()) {
+            openUrl(Urls.normalize(text, store.searchEngine))
+        }
+    }
+
+    // ---- Long-press link/image menu (phone) -----------------------------------
+
+    private fun installLongPressMenu() {
+        if (isTv) return
+        webView.setOnLongClickListener {
+            val hit = webView.hitTestResult
+            val extra = hit.extra
+            val isImage = hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            val isLink = hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            if (extra.isNullOrBlank() || (!isLink && !isImage)) {
+                false
+            } else {
+                val url = extra
+                val items = mutableListOf<PanelItem>()
+                if (isLink) {
+                    items.add(PanelItem("Open in new tab") { openInNewTab(url) })
+                    items.add(PanelItem("Open in private tab") {
+                        captureTabSnapshot()
+                        tabs.add(Tab(url, Urls.hostOf(url), incognito = true))
+                        currentTab = tabs.lastIndex
+                        openUrl(url)
+                    })
+                    items.add(PanelItem("Copy link") {
+                        copyToClipboard("link", url)
+                    })
+                    items.add(PanelItem("Share link…") { shareText(url) })
+                }
+                if (isImage) {
+                    items.add(PanelItem("Download image") {
+                        startDownload(url, webView.settings.userAgentString, null, null)
+                    })
+                    items.add(PanelItem("Open image in new tab") {
+                        openInNewTab(url)
+                    })
+                    if (!isLink) {
+                        items.add(PanelItem("Copy image link") {
+                            copyToClipboard("image link", url)
+                        })
+                    }
+                }
+                showPanel(Urls.hostOf(url), url, items)
+                true
+            }
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE)
+            as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(this, "Copied", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareText(text: String) {
+        try {
+            startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    },
+                    "Share"
+                )
+            )
+        } catch (e: Throwable) {
+            Toast.makeText(this, "No app to share with", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     // ---- Homepage --------------------------------------------------------------
 
     private fun showHome() {
@@ -1012,6 +1907,7 @@ class MainActivity : Activity() {
         }
         browserContainer.visibility = View.GONE
         homeContainer.visibility = View.VISIBLE
+        if (!isTv) setChromeVisible(true, animate = false)
         rebuildBookmarks()
         updateHomeStatus()
         if (isTv) searchBox.requestFocus()
@@ -1150,7 +2046,7 @@ class MainActivity : Activity() {
             )
             addView(TextView(this@MainActivity).apply {
                 text = title
-                setTextColor(0xFFF2F4F8.toInt())
+                setTextColor(TEXT)
                 textSize = 18f
                 setSingleLine(true)
                 ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1182,7 +2078,7 @@ class MainActivity : Activity() {
         } else {
             tile.addView(TextView(this).apply {
                 text = bookmark.title
-                setTextColor(0xFFF2F4F8.toInt())
+                setTextColor(TEXT)
                 textSize = 13f
                 gravity = Gravity.CENTER
                 setSingleLine(true)
@@ -1291,8 +2187,10 @@ class MainActivity : Activity() {
         } else {
             WebSettings.LOAD_DEFAULT
         }
+        webView.settings.textZoom = store.textZoom
         webView.onResume()
         webView.loadUrl(url)
+        if (!isTv) setChromeVisible(true, animate = false)
         showTopBar()
         showHintChip()
         if (isTv) webView.requestFocus()
@@ -1375,6 +2273,14 @@ class MainActivity : Activity() {
                 setLayerSize(0, box, box)
                 setLayerGravity(0, Gravity.CENTER)
             }
+            // Private tab is visually distinct everywhere: chrome bars
+            // take the surface tint + accent edge, not the normal fill.
+            val chromeFill = if (currentTabIncognito) CARD_FOCUS else UiStyle.SURFACE
+            val chromeEdge = if (currentTabIncognito) ACCENT else UiStyle.BORDER_SUBTLE
+            topBar.setBackgroundColor(chromeFill)
+            bottomBar.background = UiStyle.roundedStrokeDp(
+                this, chromeFill, chromeEdge, radius = 0, strokeWidthDp = 0.75f
+            )
         } else {
             shieldButton.text = when {
                 !store.shieldEnabled -> "Shield off"
@@ -1421,6 +2327,7 @@ class MainActivity : Activity() {
 
     private fun showTopBar() {
         topBar.visibility = View.VISIBLE
+        if (!isTv) setChromeVisible(true)
         updateShieldButton()
         handler.removeCallbacks(hideTopBar)
         // TV top bar auto-hides (page gets the screen); phone chrome
@@ -1476,7 +2383,7 @@ class MainActivity : Activity() {
             if (!isTv) {
                 // Leave room for the always-visible phone chrome + insets.
                 topMargin = insetTop + dp(58)
-                bottomMargin = insetBottom + dp(54)
+                bottomMargin = insetBottom + dp(60)
             }
         }
         isFocusable = true
@@ -1520,6 +2427,15 @@ class MainActivity : Activity() {
         webView.webChromeClient = TelaChromeClient()
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
             startDownload(url, userAgent, contentDisposition, mimeType)
+        }
+        if (!isTv) {
+            var lastScrollY = 0
+            webView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+                val dy = scrollY - lastScrollY
+                lastScrollY = scrollY
+                if (dy != 0) onPhoneScroll(dy)
+            }
+            installLongPressMenu()
         }
     }
 
@@ -1645,7 +2561,7 @@ class MainActivity : Activity() {
             recreateWebView()
             Toast.makeText(
                 this@MainActivity,
-                "Page renderer restarted — reloading",
+                "Page renderer restarted, reloading",
                 Toast.LENGTH_SHORT
             ).show()
             return true
@@ -1722,11 +2638,13 @@ class MainActivity : Activity() {
             addressView.text = formatAddress(url)
             tabs[currentTab].url = url
             progressBar.visibility = View.VISIBLE
+            pageLoading = true
             showTopBar()
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             currentPageUrl = url
+            pageLoading = false
             progressBar.visibility = View.GONE
             addressView.text = formatAddress(url)
             tabs[currentTab].url = url
@@ -1791,6 +2709,24 @@ class MainActivity : Activity() {
         override fun onProgressChanged(view: WebView, newProgress: Int) {
             progressBar.progress = newProgress
             progressBar.visibility = if (newProgress in 1..99) View.VISIBLE else View.GONE
+            val loading = newProgress in 1..99
+            if (loading != pageLoading) {
+                pageLoading = loading
+                if (!isTv) {
+                    reloadButton.setCompoundDrawables(
+                        null,
+                        UiStyle.icon(
+                            this@MainActivity,
+                            if (loading) R.drawable.ic_close
+                            else R.drawable.ic_reload,
+                            TEXT, 20
+                        ),
+                        null, null
+                    )
+                    reloadButton.contentDescription =
+                        if (loading) "Stop loading" else "Reload"
+                }
+            }
         }
 
         override fun onReceivedTitle(view: WebView, title: String?) {
@@ -1827,6 +2763,23 @@ class MainActivity : Activity() {
             )
             fullscreenContainer.visibility = View.VISIBLE
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (!isTv) {
+                // True fullscreen: bars gone, video under the cutout,
+                // orientation from the video's own aspect (queried
+                // from the page; unknown aspect stays put).
+                enterVideoOrientation(0, 0)
+                webView.evaluateJavascript(
+                    "(function(){var v=document.querySelector('video');" +
+                        "return v?(v.videoWidth+'x'+v.videoHeight):'';})()"
+                ) { result ->
+                    val dims = result?.trim('"')?.split("x")
+                    val w = dims?.getOrNull(0)?.toIntOrNull() ?: 0
+                    val h = dims?.getOrNull(1)?.toIntOrNull() ?: 0
+                    if (fullscreenView != null && (w > 0 && h > 0)) {
+                        enterVideoOrientation(w, h)
+                    }
+                }
+            }
         }
 
         override fun onHideCustomView() {
@@ -1909,6 +2862,7 @@ class MainActivity : Activity() {
         fullscreenCallback?.onCustomViewHidden()
         fullscreenCallback = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        exitVideoOrientation()
         webView.requestFocus()
     }
 
@@ -2213,7 +3167,7 @@ class MainActivity : Activity() {
                 if (!store.autoPlayer) {
                     Toast.makeText(
                         this,
-                        "Stream found — Menu → Play in player",
+                        "Stream found: Menu, then Play in player",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -2281,6 +3235,7 @@ class MainActivity : Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val cookie = CookieManager.getInstance().getCookie(candidate.url)
             ?: CookieManager.getInstance().getCookie(candidate.pageUrl)
+        if (!isTv) enterVideoOrientation(0, 0)
         player.play(candidate, webView.settings.userAgentString ?: DESKTOP_UA, cookie)
     }
 
@@ -2290,6 +3245,11 @@ class MainActivity : Activity() {
         val label: String,
         val value: String? = null,
         val longAction: (() -> Unit)? = null,
+        val iconRes: Int? = null,
+        val section: String? = null,
+        val description: String? = null,
+        val destructive: Boolean = false,
+        val chevron: Boolean = false,
         val action: () -> Unit
     )
 
@@ -2306,7 +3266,19 @@ class MainActivity : Activity() {
         panelSubtitle.text = subtitle
         panelRows.removeAllViews()
         var firstRow: View? = null
+        var lastSection: String? = null
         for (item in items) {
+            if (item.section != null && item.section != lastSection) {
+                lastSection = item.section
+                panelRows.addView(TextView(this).apply {
+                    text = item.section.uppercase()
+                    setTextColor(MUTED)
+                    textSize = 11.5f
+                    letterSpacing = 0.14f
+                    typeface = UiFonts.mediumOrDefault()
+                    setPadding(dp(6), dp(16), dp(6), dp(6))
+                })
+            }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -2325,10 +3297,12 @@ class MainActivity : Activity() {
                         UiStyle.roundedStrokeDp(this@MainActivity, UiStyle.ROW_BG, UiStyle.BORDER_SUBTLE, radius = 14, strokeWidthDp = 1f)
                     )
                 }
-                if (isTv) setPadding(dp(18), dp(12), dp(14), dp(12))
-                else {
-                    setPadding(dp(16), dp(14), dp(12), dp(14))
-                    minimumHeight = dp(52)
+                if (isTv) {
+                    setPadding(dp(16), dp(12), dp(14), dp(12))
+                    minimumHeight = dp(56)
+                } else {
+                    setPadding(dp(14), dp(10), dp(12), dp(10))
+                    minimumHeight = dp(56)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -2336,6 +3310,8 @@ class MainActivity : Activity() {
                 ).apply { setMargins(0, dp(4), 0, dp(4)) }
                 focusScale(this, 1.02f)
                 setOnClickListener {
+                    // Toggle squash on state rows, then act.
+                    if (item.value == "On" || item.value == "Off") squash(this)
                     hidePanel(restoreFocus = false)
                     item.action()
                 }
@@ -2347,13 +3323,54 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val label = TextView(this).apply {
-                text = item.label
-                setTextColor(0xFFF2F4F8.toInt())
-                textSize = 16f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            item.iconRes?.let { iconRes ->
+                row.addView(ImageView(this).apply {
+                    setImageDrawable(
+                        UiStyle.icon(
+                            this@MainActivity, iconRes,
+                            if (item.destructive) UiStyle.DANGER else MUTED, 21
+                        )
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    layoutParams = LinearLayout.LayoutParams(dp(30), dp(30))
+                        .apply { marginEnd = dp(10) }
+                })
             }
-            row.addView(label)
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                )
+                addView(TextView(this@MainActivity).apply {
+                    text = item.label
+                    setTextColor(
+                        if (item.destructive) UiStyle.DANGER else TEXT
+                    )
+                    textSize = 15.5f
+                    setSingleLine(true)
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                })
+                item.description?.let { desc ->
+                    addView(TextView(this@MainActivity).apply {
+                        text = desc
+                        setTextColor(MUTED)
+                        textSize = 12.5f
+                        setPadding(0, dp(2), dp(8), 0)
+                    })
+                }
+            }
+            row.addView(texts)
+            if (item.chevron) {
+                row.addView(ImageView(this).apply {
+                    setImageDrawable(
+                        UiStyle.icon(
+                            this@MainActivity, R.drawable.ic_chevron, MUTED, 18
+                        )
+                    )
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+                })
+            }
             if (item.value != null) {
                 val (fill, color) = when (item.value) {
                     "On" -> UiStyle.GREEN_BG to GREEN
@@ -2381,6 +3398,10 @@ class MainActivity : Activity() {
     private fun hidePanel(restoreFocus: Boolean = true) {
         if (panelContainer.visibility != View.VISIBLE) return
         panelContainer.visibility = View.GONE
+        if (findControlsOpen) {
+            findControlsOpen = false
+            if (::webView.isInitialized) webView.clearMatches()
+        }
         if (restoreFocus && isTv) {
             if (browsing) webView.requestFocus() else searchBox.requestFocus()
         }
@@ -2392,24 +3413,35 @@ class MainActivity : Activity() {
     // ---- Tabs (one live WebView; the rest hibernate as URL + title) ----------------
 
     private fun openInNewTab(url: String) {
-        if (browsing) webView.url?.let { tabs[currentTab].url = it }
+        if (browsing) {
+            captureTabSnapshot()
+            webView.url?.let { tabs[currentTab].url = it }
+        }
         tabs.add(Tab(url, Urls.hostOf(url)))
         currentTab = tabs.lastIndex
         openUrl(url)
     }
 
     private fun switchToTab(index: Int) {
+        if (index !in tabs.indices) return
         if (index == currentTab) {
             if (!browsing && tabs[index].url != "about:blank") openUrl(tabs[index].url)
             return
         }
-        if (browsing) webView.url?.let { tabs[currentTab].url = it }
+        if (browsing) {
+            captureTabSnapshot()
+            webView.url?.let { tabs[currentTab].url = it }
+        }
         currentTab = index
         val target = tabs[index].url
         if (target == "about:blank") showHome() else openUrl(target)
     }
 
     private fun showTabsDialog() {
+        if (!isTv) {
+            showTabManager()
+            return
+        }
         val items = mutableListOf<PanelItem>()
         tabs.forEachIndexed { index, tab ->
             val label = tab.title.ifBlank { Urls.hostOf(tab.url) }
@@ -2427,12 +3459,12 @@ class MainActivity : Activity() {
                 ) { switchToTab(index) }
             )
         }
-        items.add(PanelItem("+ New tab") {
+        items.add(PanelItem("New tab", iconRes = R.drawable.ic_plus, section = "Tabs") {
             tabs.add(Tab("about:blank", "Home"))
             currentTab = tabs.lastIndex
             showHome()
         })
-        items.add(PanelItem("+ New private tab") {
+        items.add(PanelItem("New private tab", iconRes = R.drawable.ic_incognito) {
             tabs.add(Tab("about:blank", "Private", incognito = true))
             currentTab = tabs.lastIndex
             showHome()
@@ -2443,7 +3475,7 @@ class MainActivity : Activity() {
                 Toast.LENGTH_LONG
             ).show()
         })
-        items.add(PanelItem("Close current tab") { closeCurrentTab() })
+        items.add(PanelItem("Close current tab", iconRes = R.drawable.ic_close, destructive = true) { closeCurrentTab() })
         showPanel(
             "Tabs",
             "${tabs.size} open · only the current one uses memory" +
@@ -2452,23 +3484,37 @@ class MainActivity : Activity() {
         )
     }
 
-    private fun closeTabAt(index: Int) {
+    private fun closeTabAt(index: Int, fromManager: Boolean = false) {
         if (index !in tabs.indices) return
-        if (tabs.size == 1) {
+        val next = TabClosePolicy.nextCurrent(tabs.size, index, currentTab)
+        if (next < 0) {
+            // Last tab: reset to home, never crash/exit.
             tabs[0] = Tab("about:blank", "Home")
             currentTab = 0
+            hideTabManager()
             showHome()
+            updateShieldButton()
             return
         }
         val wasCurrent = index == currentTab
         tabs.removeAt(index)
-        if (currentTab > index) currentTab--
-        currentTab = currentTab.coerceAtMost(tabs.lastIndex)
-        if (wasCurrent) {
-            val target = tabs[currentTab].url
-            if (target == "about:blank") showHome() else openUrl(target)
-        } else {
-            showTabsDialog()
+        currentTab = next
+        updateShieldButton()
+        when {
+            fromManager && tabManagerVisible -> {
+                // Stay in the grid like Chrome; if we closed the live
+                // tab, load the neighbour behind the grid.
+                if (wasCurrent) {
+                    val target = tabs[currentTab].url
+                    if (target == "about:blank") showHome() else openUrl(target)
+                }
+                rebuildTabGrid()
+            }
+            wasCurrent -> {
+                val target = tabs[currentTab].url
+                if (target == "about:blank") showHome() else openUrl(target)
+            }
+            panelVisible -> showTabsDialog()
         }
     }
 
@@ -2483,70 +3529,134 @@ class MainActivity : Activity() {
             return
         }
         val site = currentSite()
+        val desktop = desktopUaDefault() != store.mobileUaFor(site)
         val items = mutableListOf<PanelItem>()
+        // Page
         streamCandidate?.let {
-            items.add(PanelItem("Play in player", it.kind.name) { playStreamInPlayer() })
+            items.add(
+                PanelItem(
+                    "Play in player", it.kind.name,
+                    iconRes = R.drawable.ic_play, section = "Page",
+                    description = "Native player, hardware decoded"
+                ) { playStreamInPlayer() }
+            )
         }
+        items.add(
+            PanelItem(
+                "Reload", iconRes = R.drawable.ic_reload,
+                section = if (streamCandidate == null) "Page" else null
+            ) { webView.reload() }
+        )
+        if (!isTv) {
+            items.add(
+                PanelItem("Share", iconRes = R.drawable.ic_share) {
+                    shareCurrentPage()
+                }
+            )
+            items.add(
+                PanelItem("Find in page", iconRes = R.drawable.ic_find) {
+                    showFindInPage()
+                }
+            )
+        }
+        items.add(
+            PanelItem(
+                "Desktop site", if (desktop) "On" else "Off",
+                iconRes = R.drawable.ic_desktop,
+                description = "Desktop layout for $site"
+            ) {
+                store.setMobileUaFor(site, desktop)
+                applyUserAgentFor(webView.url ?: "")
+                webView.reload()
+            }
+        )
+        items.add(
+            PanelItem("Bookmark this page", iconRes = R.drawable.ic_bookmark) {
+                val url = webView.url ?: ""
+                if (url.isNotBlank()) {
+                    store.addBookmark(webView.title ?: Urls.hostOf(url), url)
+                    Toast.makeText(this, "Bookmarked", Toast.LENGTH_SHORT).show()
+                }
+            }
+        )
+        // Tabs
+        items.add(
+            PanelItem(
+                "New tab", iconRes = R.drawable.ic_plus, section = "Tabs"
+            ) { newTab(incognito = false) }
+        )
+        items.add(
+            PanelItem(
+                "New private tab", iconRes = R.drawable.ic_incognito,
+                description = "No history, no cache"
+            ) { newTab(incognito = true) }
+        )
+        items.add(
+            PanelItem(
+                "Tab manager", "${tabs.size} open",
+                iconRes = R.drawable.ic_tab, chevron = true
+            ) { showTabManager() }
+        )
+        // Library
+        items.add(
+            PanelItem(
+                "Bookmarks", iconRes = R.drawable.ic_bookmark,
+                section = "Library", chevron = true
+            ) { showBookmarksPanel() }
+        )
+        items.add(
+            PanelItem(
+                "History", iconRes = R.drawable.ic_history, chevron = true
+            ) { showHistoryPanel() }
+        )
+        items.add(
+            PanelItem(
+                "Downloads", iconRes = R.drawable.ic_download, chevron = true
+            ) { showDownloadsPanel() }
+        )
+        // Tela
         items.add(
             PanelItem(
                 "Shield for $site",
-                if (shieldOnForCurrentSite()) "On" else "Off"
+                if (shieldOnForCurrentSite()) "On" else "Off",
+                iconRes = if (shieldOnForCurrentSite()) {
+                    R.drawable.ic_shield_on
+                } else R.drawable.ic_shield_off,
+                section = "Tela",
+                description = "${blockedOnPage.get()} blocked on this page"
             ) { toggleShieldForCurrentSite() }
-        )
-        val desktop = desktopUaDefault() != store.mobileUaFor(site)
-        items.add(PanelItem("Desktop site", if (desktop) "On" else "Off") {
-            store.setMobileUaFor(site, desktop)
-            applyUserAgentFor(webView.url ?: "")
-            webView.reload()
-        })
-        items.add(PanelItem("Bookmark this page") {
-            val url = webView.url ?: ""
-            if (url.isNotBlank()) {
-                store.addBookmark(webView.title ?: Urls.hostOf(url), url)
-                Toast.makeText(this, "Bookmarked", Toast.LENGTH_SHORT).show()
-            }
-        })
-        if (!isTv) {
-            items.add(PanelItem("+ New tab") {
-                tabs.add(Tab("about:blank", "Home"))
-                currentTab = tabs.lastIndex
-                showHome()
-            })
-            items.add(PanelItem("+ New private tab") {
-                tabs.add(Tab("about:blank", "Private", incognito = true))
-                currentTab = tabs.lastIndex
-                showHome()
-            })
-            items.add(PanelItem("Bookmarks") { showBookmarksPanel() })
-            items.add(PanelItem("History") { showHistoryPanel() })
-            items.add(PanelItem("Downloads") { showDownloadsPanel() })
-            items.add(PanelItem("Find in page") { showFindInPage() })
-            items.add(PanelItem("Share…") { shareCurrentPage() })
-        }
-        items.add(PanelItem("Tabs", "${tabs.size}") { showTabsDialog() })
-        if (isTv) {
-            items.add(PanelItem("Cursor mode", if (cursorMode) "On" else "Off") {
-                setCursorMode(!cursorMode)
-            })
-        }
-        items.add(
-            PanelItem("VPN (WireGuard)", if (vpn.isUp) "On" else "Off") {
-                showVpnPanel()
-            }
         )
         items.add(
             PanelItem(
-                "Auto-play in Tela player",
-                if (store.autoPlayer) "On" else "Off"
-            ) {
-                store.autoPlayer = !store.autoPlayer
-                if (store.autoPlayer) scheduleAutoPlayerCheck()
-            }
+                "VPN", if (vpn.isUp) "On" else "Off",
+                iconRes = R.drawable.ic_shield_on, chevron = true,
+                description = if (vpn.isUp) "WireGuard connected"
+                else "WireGuard, import your own config"
+            ) { showVpnPanel() }
         )
-        items.add(PanelItem("Reload") { webView.reload() })
-        items.add(PanelItem("Home") { showHome() })
-        items.add(PanelItem("Settings") { showSettings() })
-
+        items.add(
+            PanelItem(
+                "Theme", store.themeName,
+                iconRes = R.drawable.ic_theme, chevron = true
+            ) { showThemePicker() }
+        )
+        if (isTv) {
+            items.add(
+                PanelItem(
+                    "Cursor mode", if (cursorMode) "On" else "Off",
+                    iconRes = R.drawable.ic_tab,
+                    description = "D-pad moves a pointer"
+                ) { setCursorMode(!cursorMode) }
+            )
+        }
+        items.add(
+            PanelItem("Home", iconRes = R.drawable.ic_home) { showHome() }
+        )
+        items.add(
+            PanelItem(
+                "Settings", iconRes = R.drawable.ic_settings, chevron = true
+            ) { showSettings() }
+        )
         showPanel(
             webView.title ?: site,
             "$site · ${blockedOnPage.get()} blocked · " +
@@ -2557,27 +3667,41 @@ class MainActivity : Activity() {
     }
 
     private fun showHomeMenu() {
-        val items = mutableListOf<PanelItem>()
-        items.add(PanelItem("+ New tab") {
-            tabs.add(Tab("about:blank", "Home"))
-            currentTab = tabs.lastIndex
-            showHome()
-        })
-        items.add(PanelItem("+ New private tab") {
-            tabs.add(Tab("about:blank", "Private", incognito = true))
-            currentTab = tabs.lastIndex
-            showHome()
-        })
-        items.add(PanelItem("Tabs", "${tabs.size}") { showTabsDialog() })
-        items.add(PanelItem("Bookmarks") { showBookmarksPanel() })
-        items.add(PanelItem("History") { showHistoryPanel() })
-        items.add(PanelItem("Downloads") { showDownloadsPanel() })
-        items.add(
-            PanelItem("VPN (WireGuard)", if (vpn.isUp) "On" else "Off") {
-                showVpnPanel()
-            }
+        val items = listOf(
+            PanelItem(
+                "New tab", iconRes = R.drawable.ic_plus, section = "Tabs"
+            ) { newTab(incognito = false) },
+            PanelItem(
+                "New private tab", iconRes = R.drawable.ic_incognito,
+                description = "No history, no cache"
+            ) { newTab(incognito = true) },
+            PanelItem(
+                "Tab manager", "${tabs.size} open",
+                iconRes = R.drawable.ic_tab, chevron = true
+            ) { showTabManager() },
+            PanelItem(
+                "Bookmarks", iconRes = R.drawable.ic_bookmark,
+                section = "Library", chevron = true
+            ) { showBookmarksPanel() },
+            PanelItem(
+                "History", iconRes = R.drawable.ic_history, chevron = true
+            ) { showHistoryPanel() },
+            PanelItem(
+                "Downloads", iconRes = R.drawable.ic_download, chevron = true
+            ) { showDownloadsPanel() },
+            PanelItem(
+                "VPN", if (vpn.isUp) "On" else "Off",
+                iconRes = R.drawable.ic_shield_on, section = "Tela",
+                chevron = true
+            ) { showVpnPanel() },
+            PanelItem(
+                "Theme", store.themeName,
+                iconRes = R.drawable.ic_theme, chevron = true
+            ) { showThemePicker() },
+            PanelItem(
+                "Settings", iconRes = R.drawable.ic_settings, chevron = true
+            ) { showSettings() }
         )
-        items.add(PanelItem("Settings") { showSettings() })
         showPanel("Tela", AdBlocker.stateLabel(), items)
     }
 
@@ -2590,11 +3714,13 @@ class MainActivity : Activity() {
             ) {
                 if (!selected) {
                     store.themeName = theme.name
-                    if (browsing && currentPageUrl.isNotBlank() &&
-                        currentPageUrl != "about:blank"
-                    ) {
-                        store.restoreUrl = currentPageUrl
+                    if (browsing) {
+                        webView.url?.let { tabs[currentTab].url = it }
                     }
+                    store.restoreTabs = TabSession.encode(
+                        tabs.map { SavedTab(it.url, it.title, it.incognito) },
+                        currentTab, browsing
+                    )
                     recreate()
                 } else {
                     showSettings()
@@ -2613,17 +3739,12 @@ class MainActivity : Activity() {
         }
         val qualityLabel = if (store.qualityCap == 0) "No cap" else "${store.qualityCap}p"
         val items = listOf(
+            // Browsing
             PanelItem(
-                "Ad blocking (shield)",
-                if (store.shieldEnabled) "On" else "Off"
+                "Search engine", store.searchEngine.label,
+                iconRes = R.drawable.ic_search, section = "Browsing",
+                description = "Used when you type words, not an address"
             ) {
-                store.shieldEnabled = !store.shieldEnabled
-                updateShieldButton()
-                if (browsing) webView.reload()
-                showSettings()
-            },
-            PanelItem("Theme", store.themeName) { showThemePicker() },
-            PanelItem("Search engine", store.searchEngine.label) {
                 val values = SearchEngine.values()
                 store.searchEngine = values[(store.searchEngine.ordinal + 1) % values.size]
                 searchBox.hint = "Search ${store.searchEngine.label} or type an address"
@@ -2631,34 +3752,18 @@ class MainActivity : Activity() {
             },
             PanelItem(
                 "Desktop sites by default",
-                if (desktopUaDefault()) "On" else "Off"
+                if (desktopUaDefault()) "On" else "Off",
+                iconRes = R.drawable.ic_desktop,
+                description = "Ask sites for their desktop layout"
             ) {
                 store.desktopUaDefault = !desktopUaDefault()
                 showSettings()
             },
             PanelItem(
-                "Auto-play in Tela player",
-                if (store.autoPlayer) "On" else "Off"
+                "Text size", "${store.textZoom}%",
+                iconRes = R.drawable.ic_find,
+                description = "Page text scaling"
             ) {
-                store.autoPlayer = !store.autoPlayer
-                showSettings()
-            },
-            PanelItem(
-                "Cursor navigation by default",
-                if (cursorDefault()) "On" else "Off"
-            ) {
-                store.cursorByDefault = !cursorDefault()
-                if (browsing) applyNavigationModeForPage(currentPageUrl)
-                showSettings()
-            },
-            PanelItem(
-                "YouTube TV interface",
-                if (youtubeTvEnabled()) "On" else "Off"
-            ) {
-                store.youtubeTv = !youtubeTvEnabled()
-                showSettings()
-            },
-            PanelItem("Text size", "${store.textZoom}%") {
                 store.textZoom = when (store.textZoom) {
                     85 -> 100
                     100 -> 115
@@ -2669,11 +3774,78 @@ class MainActivity : Activity() {
                 showSettings()
             },
             PanelItem(
-                "VPN (WireGuard)",
-                if (vpn.isUp) "On" else "Off"
-            ) { showVpnPanel() },
-            PanelItem("Private DNS / DoH") { showDnsPanel() },
-            PanelItem("Video quality cap", qualityLabel) {
+                "Cursor navigation",
+                if (cursorDefault()) "On" else "Off",
+                iconRes = R.drawable.ic_tab,
+                description = "TV remote moves a pointer"
+            ) {
+                store.cursorByDefault = !cursorDefault()
+                if (browsing) applyNavigationModeForPage(currentPageUrl)
+                showSettings()
+            },
+            PanelItem(
+                "YouTube TV interface",
+                if (youtubeTvEnabled()) "On" else "Off",
+                iconRes = R.drawable.ic_play,
+                description = "Leanback YouTube on the TV"
+            ) {
+                store.youtubeTv = !youtubeTvEnabled()
+                showSettings()
+            },
+            // Privacy and shield
+            PanelItem(
+                "Ad blocking",
+                if (store.shieldEnabled) "On" else "Off",
+                iconRes = R.drawable.ic_shield_on,
+                section = "Privacy and shield",
+                description = "Ads, popups and trackers blocked"
+            ) {
+                store.shieldEnabled = !store.shieldEnabled
+                updateShieldButton()
+                if (browsing) webView.reload()
+                showSettings()
+            },
+            PanelItem(
+                "Filter lists", "Update",
+                iconRes = R.drawable.ic_download,
+                description = "Lists: $updated"
+            ) {
+                Toast.makeText(this, "Updating filter lists", Toast.LENGTH_SHORT).show()
+                AdBlocker.updateNow(this, store) { ok ->
+                    runOnUiThread {
+                        Toast.makeText(
+                            this,
+                            if (ok) "Filter lists updated" else "Update failed, keeping current lists",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        if (ok && panelVisible) showSettings()
+                    }
+                }
+            },
+            PanelItem(
+                "Private DNS", iconRes = R.drawable.ic_lock, chevron = true,
+                description = "Encrypted DNS guidance for Android"
+            ) { showDnsPanel() },
+            PanelItem(
+                "Clear browsing data",
+                iconRes = R.drawable.ic_clear, destructive = true,
+                description = "Cookies, cache, history, site choices"
+            ) { confirmClearData() },
+            // Video
+            PanelItem(
+                "Auto-play in Tela player",
+                if (store.autoPlayer) "On" else "Off",
+                iconRes = R.drawable.ic_play, section = "Video",
+                description = "Streams open in the native player"
+            ) {
+                store.autoPlayer = !store.autoPlayer
+                showSettings()
+            },
+            PanelItem(
+                "Video quality cap", qualityLabel,
+                iconRes = R.drawable.ic_desktop,
+                description = "Highest rendition the player picks"
+            ) {
                 store.qualityCap = when (store.qualityCap) {
                     1080 -> 720
                     720 -> 480
@@ -2683,33 +3855,36 @@ class MainActivity : Activity() {
                 showSettings()
             },
             PanelItem(
-                "Player diagnostics overlay",
-                if (store.diagnostics) "On" else "Off"
+                "Player diagnostics",
+                if (store.diagnostics) "On" else "Off",
+                iconRes = R.drawable.ic_find,
+                description = "Buffer, codec and decoder overlay"
             ) {
                 store.diagnostics = !store.diagnostics
                 showSettings()
             },
-            PanelItem("Filter lists", "Update") {
-                Toast.makeText(this, "Updating filter lists…", Toast.LENGTH_SHORT).show()
-                AdBlocker.updateNow(this, store) { ok ->
-                    runOnUiThread {
-                        Toast.makeText(
-                            this,
-                            if (ok) "Filter lists updated" else "Update failed — keeping current lists",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        if (ok && panelVisible) showSettings()
-                    }
-                }
-            },
-            PanelItem("Clear browsing data") { confirmClearData() },
-            PanelItem("About Tela", appVersionName()) { showAbout() }
+            // Appearance
+            PanelItem(
+                "Theme", store.themeName,
+                iconRes = R.drawable.ic_theme, section = "Appearance",
+                description = "Ribbon, Ink, Paper, Forest, Sunset, Mono",
+                chevron = true
+            ) { showThemePicker() },
+            // VPN
+            PanelItem(
+                "VPN", if (vpn.isUp) "On" else "Off",
+                iconRes = R.drawable.ic_shield_on, section = "VPN",
+                description = "WireGuard, import your own config",
+                chevron = true
+            ) { showVpnPanel() },
+            // About
+            PanelItem(
+                "About Tela", appVersionName(),
+                iconRes = R.drawable.ic_home, section = "About",
+                description = AdBlocker.stateLabel(), chevron = true
+            ) { showAbout() }
         )
-        showPanel(
-            "Settings",
-            "${AdBlocker.stateLabel()} · lists: $updated",
-            items
-        )
+        showPanel("Settings", AdBlocker.stateLabel(), items)
     }
 
     private fun confirmClearData() {
@@ -2820,24 +3995,28 @@ class MainActivity : Activity() {
                         val status = it.getInt(
                             it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
                         )
+                        val downloaded = it.getLong(
+                            it.getColumnIndexOrThrow(
+                                DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR
+                            )
+                        )
+                        val total = it.getLong(
+                            it.getColumnIndexOrThrow(
+                                DownloadManager.COLUMN_TOTAL_SIZE_BYTES
+                            )
+                        )
                         val label = when (status) {
                             DownloadManager.STATUS_SUCCESSFUL -> "Done"
-                            DownloadManager.STATUS_RUNNING -> "Downloading"
+                            DownloadManager.STATUS_RUNNING ->
+                                if (total > 0) {
+                                    "Downloading ${downloaded * 100 / total}%"
+                                } else "Downloading"
                             DownloadManager.STATUS_PENDING -> "Pending"
                             DownloadManager.STATUS_PAUSED -> "Paused"
                             else -> "Failed"
                         }
                         items.add(PanelItem(title, label) {
-                            try {
-                                startActivity(
-                                    Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                                )
-                            } catch (e: Throwable) {
-                                Toast.makeText(
-                                    this, "Open the Downloads app to view it",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                            openDownload(manager, id, status)
                         })
                     }
                 }
@@ -2849,6 +4028,36 @@ class MainActivity : Activity() {
             items.add(PanelItem("No downloads yet") { })
         }
         showPanel("Downloads", "Saved by Android's DownloadManager", items)
+    }
+
+    private fun openDownload(
+        manager: DownloadManager, id: Long, status: Int
+    ) {
+        if (status == DownloadManager.STATUS_SUCCESSFUL) {
+            try {
+                val uri = manager.getUriForDownloadedFile(id)
+                val mime = manager.getMimeTypeForDownloadedFile(id)
+                if (uri != null) {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mime ?: "*/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                    )
+                    return
+                }
+            } catch (e: Throwable) {
+                // Fall through to the system Downloads list.
+            }
+        }
+        try {
+            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
+        } catch (e: Throwable) {
+            Toast.makeText(
+                this, "Open the Downloads app to view it",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun showFindInPage() {
@@ -2884,6 +4093,8 @@ class MainActivity : Activity() {
     }
 
     private fun showFindControls(query: String) {
+        findControlsOpen = true
+        if (!isTv) setChromeVisible(true)
         val items = listOf(
             PanelItem("Next match") {
                 webView.findNext(true)
@@ -2893,7 +4104,10 @@ class MainActivity : Activity() {
                 webView.findNext(false)
                 showFindControls(query)
             },
-            PanelItem("Done") { webView.clearMatches() }
+            PanelItem("Done") {
+                findControlsOpen = false
+                webView.clearMatches()
+            }
         )
         showPanel("Find: $query", findMatchSummary.ifBlank { "Matches highlighted on page" }, items)
     }
@@ -3196,13 +4410,23 @@ class MainActivity : Activity() {
     private var pullArmed = false
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (!isTv && browsing && !player.isActive && !panelVisible) {
+        if (!isTv && browsing && !player.isActive && !panelVisible &&
+            !tabManagerVisible && !addressEditorVisible
+        ) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     pullStartY = event.y
-                    pullArmed = webView.scrollY <= 0
+                    lastTouchY = event.y
+                    pullArmed = webView.scrollY <= 0 && chromeVisible
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (lastTouchY >= 0) {
+                        // Finger up = content scrolls down = hide chrome.
+                        // Covers inner-scroller pages WebView.scrollY
+                        // never reports.
+                        onPhoneScroll((lastTouchY - event.y).toInt())
+                    }
+                    lastTouchY = event.y
                     if (pullArmed && pullStartY >= 0 &&
                         event.y - pullStartY > dp(130) && webView.scrollY <= 0
                     ) {
@@ -3219,10 +4443,12 @@ class MainActivity : Activity() {
                     lastClickIntentAt = SystemClock.uptimeMillis()
                     scheduleAutoPlayerCheck()
                     pullStartY = -1f
+                    lastTouchY = -1f
                     pullArmed = false
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     pullStartY = -1f
+                    lastTouchY = -1f
                     pullArmed = false
                 }
             }
@@ -3698,6 +4924,8 @@ class MainActivity : Activity() {
         lastBackSource = source
         lastBackHandledAt = now
         when {
+            addressEditorVisible -> hideAddressEditor()
+            tabManagerVisible -> hideTabManager()
             player.isActive ->
                 player.handleKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
             panelVisible -> hidePanel()

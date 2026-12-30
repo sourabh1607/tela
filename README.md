@@ -19,13 +19,13 @@ bookmarks, strong ad blocking, and video playback that doesn't buffer.
 
 ## Download
 
-Latest release: **[Tela v0.2.2](https://github.com/sourabh1607/tela/releases/tag/v0.2.2)**
+Latest release: **[Tela v0.2.3](https://github.com/sourabh1607/tela/releases/tag/v0.2.3)**
 — same APK works on TV and phone; the UI adapts to the device.
 
 | APK | For |
 |---|---|
-| [tela-0.2.2-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.2/tela-0.2.2-arm64-v8a.apk) | Most modern TVs and phones — try this first |
-| [tela-0.2.2-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.2/tela-0.2.2-armeabi-v7a.apk) | Older 32-bit devices — use if the arm64 APK refuses to install |
+| [tela-0.2.3-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.3/tela-0.2.3-arm64-v8a.apk) | Most modern TVs and phones — try this first |
+| [tela-0.2.3-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.3/tela-0.2.3-armeabi-v7a.apk) | Older 32-bit devices — use if the arm64 APK refuses to install |
 
 Every version's APKs are on the
 [Releases page](https://github.com/sourabh1607/tela/releases).
@@ -84,7 +84,8 @@ GitHub Release with both APKs attached.
 
 | Version | What changed | Release / APKs | Branch |
 |---|---|---|---|
-| **v0.2.2** | UI polish (vector icons, shared UiStyle, phone insets/host-only address, player centre button + seek preview), engine ref-counting, multi-part-TLD same-site fix, intent-gesture guard | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.2) | `release/0.2.2` |
+| **v0.2.3** | Phone polish: true immersive landscape fullscreen (HTML5 + native player, fit/zoom), auto-hiding address/toolbar, Chrome-like tab grid (swipe to close), address editor with local suggestions, long-press link menu, theme switch keeps all tabs | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.3) | `release/0.2.3` |
+| v0.2.2 | UI polish (vector icons, shared UiStyle, phone insets/host-only address, player centre button + seek preview), engine ref-counting, multi-part-TLD same-site fix, intent-gesture guard | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.2) | `release/0.2.2` |
 | v0.2.1 | YouTube seek bug fix (main video no longer fast-forwarded/ended), Brave/uBO-style JSON ad pruning, strict ad detection | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.1) | `release/0.2.1` |
 | v0.2.0 | Phone support (touch chrome, history/downloads/find/share, private tabs, player touch controls) + WireGuard VPN client with ranked free providers | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.0) | `release/0.2.0` |
 | v0.1.4 | Popunder/click-catcher/ad-redirect blocking, fallback blocklist, shield diagnostics, YouTube ad mitigation. Test Lab 5/5 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.4) | `release/0.1.4` |
@@ -137,7 +138,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.2.2-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.2.3-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.
@@ -201,6 +202,25 @@ self-hosted WireGuard on a cheap/free VPS in the target country.
 A system VPN app also covers Tela — Android allows one VPN at a time.
 
 ## Changelog
+
+- **0.2.3** — Phone browser polish (TV unchanged). Fullscreen video is
+  truly fullscreen: status/navigation bars hidden (transient on edge
+  swipe), video fills the display including under the cutout, black
+  window background in every theme, landscape auto-rotation from the
+  video's own aspect (portrait video never forced sideways), native
+  player fit/zoom toggle, Back restores chrome/bars/orientation exactly.
+  Address bar + bottom toolbar auto-hide on scroll down and return on
+  scroll up or at the top, content resizing smoothly in sync; never
+  hidden while typing, finding, or on the homepage. Chrome-like tab
+  manager: card grid with snapshot, favicon, host, private badge,
+  current highlight, close button and swipe-to-dismiss; last tab closes
+  to home. Address editor with local history/bookmark suggestions (none
+  in private tabs), long-press link/image menu (new/private tab, copy,
+  share, download image), reload becomes Stop while loading, download
+  progress percent + tap to open the file, private-tab chrome tint,
+  Paper-theme text fixes, 52dp toolbar targets, rotation keeps page/
+  tabs/scroll, theme switch now preserves the whole tab session.
+  49 JVM unit tests.
 
 - **0.2.2** — Sourabh's own toggles, reviewed and fixed before shipping:
   proper vector icons everywhere (no emoji glyphs), shared `UiStyle`
