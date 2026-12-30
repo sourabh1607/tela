@@ -1,8 +1,85 @@
 # Tela — a quiet browser for Android TV
 
+<p align="center">
+  <img src="docs/images/tela-banner.png" alt="Tela banner" width="640">
+</p>
+
+<p align="center">
+  <img src="docs/images/tela-icon.png" alt="Tela icon" width="96">
+</p>
+
+**A personal project by [Sourabh](https://github.com/sourabh1607).**
+Built because TV browsers are either ad-riddled, buffer constantly, or
+assume a remote full of buttons nobody has anymore.
+
 Tela is a minimal, remote-first web browser built only for Android TV.
 No accounts, no telemetry, no news feed, no crypto wallet — just search,
 bookmarks, strong ad blocking, and video playback that doesn't buffer.
+
+## Download
+
+Latest release: **[Tela v0.1.4](https://github.com/sourabh1607/tela/releases/tag/v0.1.4)**
+
+| APK | For |
+|---|---|
+| [tela-0.1.4-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.1.4/tela-0.1.4-arm64-v8a.apk) | Most modern Android TVs — try this first |
+| [tela-0.1.4-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.1.4/tela-0.1.4-armeabi-v7a.apk) | Older 32-bit TVs — use if the arm64 APK refuses to install |
+
+Every version's APKs are on the
+[Releases page](https://github.com/sourabh1607/tela/releases).
+Install steps are under [Install on the TV](#install-on-the-tv-sideload) below.
+
+## Screenshots
+
+UI mockups rendered from the layout code (homepage, browsing, player, menu panel):
+
+<p align="center">
+  <img src="docs/images/tela-ui-home.png" alt="Tela homepage" width="420">
+  <img src="docs/images/tela-ui-browsing.png" alt="Tela browsing" width="420">
+</p>
+<p align="center">
+  <img src="docs/images/tela-ui-player.png" alt="Tela native player" width="420">
+  <img src="docs/images/tela-ui-panel.png" alt="Tela menu panel" width="420">
+</p>
+
+## Why I built it
+
+- A random TV browser buffered heavily at 720p on the same network where
+  Netflix/Hotstar streamed 4K smoothly — the website's player was the
+  problem, so Tela hands streams to a native player instead.
+- Streaming sites bury the real play button under invisible ad layers;
+  the first click fires a popunder. Tela kills those layers and denies
+  cross-site popups, so the click lands where you aimed it.
+- My remote has D-pad + OK, Back and Home — no Menu, channel or media
+  keys. Tela is designed for exactly that remote: cursor navigation by
+  default, **hold OK for the menu**.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Language / UI | Kotlin + plain Android Views (no Compose — leanback-friendly, light) |
+| Web engine | System WebView (Chromium, updated by Google) |
+| Ad blocking | Brave `adblock-rust` 0.14 via a hand-written JNI bridge (Rust) + Kotlin fallback blocklist |
+| Video | Media3 ExoPlayer — HLS/DASH/MP4, hardware decoding, tuned buffer |
+| Tabs | One live tab in memory; others hibernate as URL + title |
+| Testing | JVM unit tests + Firebase Test Lab instrumentation (CrashPathTest) |
+| APK size | ~5.3 MB per ABI (arm64-v8a / armeabi-v7a) |
+
+## Versions
+
+Every version is a commit on `main`, a tag, a `release/*` branch, and a
+GitHub Release with both APKs attached.
+
+| Version | What changed | Release / APKs | Branch |
+|---|---|---|---|
+| **v0.1.4** | Popunder/click-catcher/ad-redirect blocking, fallback blocklist, shield diagnostics, YouTube ad mitigation. Test Lab 5/5 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.4) | `release/0.1.4` |
+| v0.1.3 | Cursor-first navigation, hold-OK menu, YouTube leanback, auto native player, new icon. Test Lab 4/4 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.3) | `release/0.1.3` |
+| v0.1.2 | Page-load crash fix, new identity, favicons. Test Lab 3/3, verified on a real TV | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.2) | `release/0.1.2` |
+| v0.1.1 | UI redesign, bookmark tile fix | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.1) | `release/0.1.1` |
+| v0.1.0 | First build: WebView shell, adblock-rust, ExoPlayer handoff | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.0) | `release/0.1.0` |
+
+Full details per version are in the [Changelog](#changelog) below.
 
 - **Homepage:** Google search/address bar + cinematic bookmark cards with
   real favicons (fetched for bookmarked domains only, cached on the TV).
@@ -27,7 +104,7 @@ bookmarks, strong ad blocking, and video playback that doesn't buffer.
   menu**. YouTube home/watch opens the leanback youtube.com/tv UI.
 - **Light:** system WebView (Chromium, updated by Google), Kotlin + plain
   Views, one live tab in memory (other tabs hibernate as URL + title),
-  per-ABI APKs. Budget: ≤ 50 MB per ABI (actual size ~3.5 MB).
+  per-ABI APKs. Budget: ≤ 50 MB per ABI (actual size ~5.3 MB).
 
 ## Install on the TV (sideload)
 
@@ -112,6 +189,60 @@ channel +/− and FF/RW also page-scroll outside the player.
   predictive-back fix. Verified 3/3 on Firebase Test Lab.
 - **0.1.1** — UI redesign, bookmark tile-width fix.
 - **0.1.0** — First build: WebView shell, adblock-rust, ExoPlayer handoff.
+
+## Architecture
+
+```
+┌─────────────────────────────────────────────────────────┐
+│  Tela (Kotlin, plain Views, leanback launcher)          │
+│                                                         │
+│  Homepage ── search + bookmark cards (real favicons)    │
+│  Browser  ── system WebView, cursor/focus navigation    │
+│      │                                                  │
+│      ├─ AdBlocker ── fallback host blocklist (instant)  │
+│      │               + adblock-rust engine via JNI      │
+│      │               (network + cosmetic filtering,     │
+│      │                per-site shield, diagnostics)     │
+│      │                                                  │
+│      ├─ Popup/redirect policy ── cross-site popunders   │
+│      │               denied, click-catchers removed     │
+│      │                                                  │
+│      └─ Stream sniffer ── HLS/DASH/MP4 + user intent    │
+│                      │                                  │
+│                      ▼                                  │
+│               Media3 ExoPlayer (native)                 │
+│               HW decoding, 30–75 s buffer, 1080p cap,   │
+│               quality/audio/subtitles, resume           │
+│               (web page frozen during playback)         │
+└─────────────────────────────────────────────────────────┘
+```
+
+Key design decisions:
+
+- **Native player by default.** Website players buffer; ExoPlayer with a
+  tuned buffer, hardware-codec-first track selection and a frozen WebView
+  does not.
+- **Blocking is never silently off.** A Kotlin fallback blocklist
+  (~21k hosts derived from the bundled lists) covers the engine warm-up
+  window and any native failure, and the shield state is always visible
+  in the UI with a self-test.
+- **Remote honesty.** No Menu/media/channel keys are required anywhere.
+  Hold OK is the menu; the cursor is the default way to move on a page.
+- **Light by construction.** System WebView, one live tab, per-ABI APKs
+  at ~5 MB — built for TVs with modest RAM and storage.
+
+## Testing
+
+- **28 JVM unit tests** (v0.1.4): fallback-blocklist matching, host
+  extraction, popup/navigation policy, request typing.
+- **Firebase Test Lab instrumentation** (`CrashPathTest`, virtual Arm
+  device, API 36) before every install: homepage render, bookmark page
+  load, deep-link + menu + Back flow, cursor-default/hold-OK navigation,
+  and a runtime test that injects a tracker script + popunder into a real
+  page and asserts both are blocked.
+- **On-device verdicts** on a Motorola 55" Android TV drive each release:
+  v0.1.2 fixed the crash found on the TV, v0.1.3 fixed the navigation
+  complaints, v0.1.4 fixed the popups reported on streaming sites.
 
 ## Build from source
 
