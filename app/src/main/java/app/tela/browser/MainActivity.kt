@@ -127,6 +127,8 @@ class MainActivity : Activity() {
     private lateinit var tabManagerContainer: FrameLayout
     private lateinit var tabGrid: GridLayout
     private lateinit var tabManagerTitle: TextView
+    private var tabSearchQuery = ""
+    private var tabPrivateOnly = false
     private lateinit var addressEditorContainer: FrameLayout
     private lateinit var addressInput: EditText
     private lateinit var suggestionRows: LinearLayout
@@ -1277,6 +1279,16 @@ class MainActivity : Activity() {
             canvas.scale(scale, scale)
             webView.draw(canvas)
             tabs.getOrNull(currentTab)?.snapshot = bmp
+            // Bound thumbnail memory: keep at most 12 snapshots
+            // (360x<=640 ARGB ~0.9MB worst each), recycle the rest.
+            var kept = 0
+            for (i in tabs.indices.reversed()) {
+                val snap = tabs[i].snapshot ?: continue
+                if (++kept > 12 && i != currentTab) {
+                    tabs[i].snapshot = null
+                    if (!snap.isRecycled) snap.recycle()
+                }
+            }
         } catch (e: Throwable) {
             // Thumbnail is cosmetic; never break navigation for it.
         }
@@ -1326,35 +1338,93 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(14), dp(12), dp(8))
+            setPadding(dp(16), dp(14), dp(12), dp(10))
+        }
+        // Chrome-style: big accent New Tab button top-left.
+        val newTabBtn = barButton(
+            iconRes = R.drawable.ic_plus, iconTint = UiStyle.ON_ACCENT, iconSizeDp = 24
+        ) { newTab(incognito = false) }
+        newTabBtn.contentDescription = "New tab"
+        newTabBtn.background = UiStyle.roundedStrokeDp(
+            this, ACCENT, ACCENT, radius = 18, strokeWidthDp = 0f
+        )
+        newTabBtn.layoutParams = LinearLayout.LayoutParams(dp(64), dp(56))
+        // Centre pill: tab count + grid icon.
+        val countPill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            background = UiStyle.roundedStrokeDp(
+                this@MainActivity, UiStyle.SURFACE, UiStyle.BORDER_SUBTLE,
+                radius = 999, strokeWidthDp = 1f
+            )
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(dp(14), 0, dp(14), 0) }
         }
         tabManagerTitle = TextView(this).apply {
             setTextColor(TEXT)
-            textSize = 22f
+            textSize = 17f
             typeface = UiFonts.semiBoldOrDefault()
-            layoutParams = LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
-            )
+            setPadding(0, 0, dp(8), 0)
         }
-        val newPrivateBtn = barButton(
-            iconRes = R.drawable.ic_incognito, iconTint = TEXT, iconSizeDp = 22
-        ) { newTab(incognito = true) }
-        newPrivateBtn.contentDescription = "New private tab"
-        newPrivateBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-        val newTabBtn = barButton(
-            iconRes = R.drawable.ic_plus, iconTint = TEXT, iconSizeDp = 22
-        ) { newTab(incognito = false) }
-        newTabBtn.contentDescription = "New tab"
-        newTabBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-        val doneBtn = barButton(
-            iconRes = R.drawable.ic_close, iconTint = TEXT, iconSizeDp = 22
-        ) { hideTabManager() }
-        doneBtn.contentDescription = "Close tab manager"
-        doneBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
-        header.addView(tabManagerTitle)
-        header.addView(newPrivateBtn)
+        countPill.addView(tabManagerTitle)
+        countPill.addView(ImageView(this).apply {
+            setImageDrawable(UiStyle.icon(this@MainActivity, R.drawable.ic_grid, MUTED, 20))
+            layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+        })
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        val overflowBtn = barButton(
+            iconRes = R.drawable.ic_overflow, iconTint = TEXT, iconSizeDp = 22
+        ) { showTabOverflow() }
+        overflowBtn.contentDescription = "Tab options"
+        overflowBtn.layoutParams = LinearLayout.LayoutParams(dp(52), dp(52))
         header.addView(newTabBtn)
-        header.addView(doneBtn)
+        header.addView(countPill)
+        header.addView(spacer)
+        header.addView(overflowBtn)
+        // Search your tabs pill.
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = UiStyle.roundedStrokeDp(
+                this@MainActivity, UiStyle.SURFACE, UiStyle.BORDER_SUBTLE,
+                radius = 999, strokeWidthDp = 1f
+            )
+            setPadding(dp(18), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(54)
+            ).apply { setMargins(dp(16), dp(2), dp(16), dp(8)) }
+            addView(ImageView(this@MainActivity).apply {
+                setImageDrawable(
+                    UiStyle.icon(this@MainActivity, R.drawable.ic_search, MUTED, 20)
+                )
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            })
+            addView(EditText(this@MainActivity).apply {
+                hint = "Search your tabs"
+                setHintTextColor(MUTED)
+                setTextColor(TEXT)
+                textSize = 16f
+                background = null
+                isSingleLine = true
+                imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                setPadding(dp(12), 0, 0, 0)
+                layoutParams = LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                addTextChangedListener(object : android.text.TextWatcher {
+                    override fun afterTextChanged(t: android.text.Editable?) {
+                        tabSearchQuery = t?.toString()?.trim().orEmpty()
+                        rebuildTabGrid()
+                    }
+                    override fun beforeTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                    override fun onTextChanged(c: CharSequence?, a: Int, b: Int, d: Int) {}
+                })
+            })
+        }
         tabGrid = GridLayout(this).apply {
             columnCount = 2
             alignmentMode = GridLayout.ALIGN_BOUNDS
@@ -1369,6 +1439,7 @@ class MainActivity : Activity() {
             )
         }
         column.addView(header)
+        column.addView(searchRow)
         column.addView(scroll)
         tabManagerContainer.addView(column)
     }
@@ -1396,8 +1467,33 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showTabOverflow() {
+        val items = listOf(
+            PanelItem("New private tab", iconRes = R.drawable.ic_incognito) {
+                newTab(incognito = true)
+            },
+            PanelItem(
+                if (tabPrivateOnly) "Show all tabs" else "Private tabs only",
+                iconRes = R.drawable.ic_incognito
+            ) {
+                tabPrivateOnly = !tabPrivateOnly
+                showTabManager()
+            },
+            PanelItem("Close all tabs", iconRes = R.drawable.ic_close,
+                destructive = true) {
+                tabs.clear()
+                tabs.add(Tab("about:blank", "Home"))
+                currentTab = 0
+                hideTabManager()
+                showHome()
+                updateShieldButton()
+            }
+        )
+        showPanel("Tabs", "${tabs.size} open", items)
+    }
+
     private fun rebuildTabGrid() {
-        tabManagerTitle.text = "Tabs · ${tabs.size}"
+        tabManagerTitle.text = tabs.size.toString()
         tabGrid.removeAllViews()
         val widthDp = resources.displayMetrics.widthPixels /
             resources.displayMetrics.density
@@ -1406,8 +1502,30 @@ class MainActivity : Activity() {
         tabGrid.columnCount = if (landscape) 3 else 2
         val cardDp = ((widthDp - 24 - tabGrid.columnCount * 16) /
             tabGrid.columnCount).toInt().coerceAtLeast(120)
+        val q = tabSearchQuery.lowercase()
+        var shown = 0
         tabs.forEachIndexed { index, tab ->
+            if (tabPrivateOnly && !tab.incognito) return@forEachIndexed
+            if (q.isNotEmpty() &&
+                !tab.title.lowercase().contains(q) &&
+                !Urls.hostOf(tab.url).lowercase().contains(q)
+            ) return@forEachIndexed
+            shown++
             tabGrid.addView(tabCard(index, tab, cardDp))
+        }
+        if (shown == 0) {
+            tabGrid.addView(TextView(this).apply {
+                text = if (q.isNotEmpty()) "No tabs match \"$tabSearchQuery\""
+                else "No private tabs"
+                setTextColor(MUTED)
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setPadding(dp(20), dp(48), dp(20), dp(20))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = dp(cardDp * 2 + 16)
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+            })
         }
         UiFonts.apply(tabGrid)
     }
@@ -1418,9 +1536,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = UiStyle.roundedStrokeDp(
                 this@MainActivity,
-                if (tab.incognito) UiStyle.SURFACE else CARD,
+                if (current) UiStyle.CARD_FOCUS
+                else if (tab.incognito) UiStyle.SURFACE else CARD,
                 if (current) ACCENT else UiStyle.BORDER,
-                radius = 18,
+                radius = 24,
                 strokeWidthDp = if (current) 2f else 1f
             )
             elevation = dp(3).toFloat()
@@ -3253,7 +3372,10 @@ class MainActivity : Activity() {
         val action: () -> Unit
     )
 
-    private fun showPanel(title: String, subtitle: String, items: List<PanelItem>) {
+    private fun showPanel(
+        title: String, subtitle: String, items: List<PanelItem>,
+        cards: Boolean = false
+    ) {
         stopCursorLoop()
         // Origin-aware: TV panel grows from right edge, phone sheet from bottom.
         panelCard.pivotX = if (isTv) panelCard.width.toFloat() else panelCard.width / 2f
@@ -3267,17 +3389,46 @@ class MainActivity : Activity() {
         panelRows.removeAllViews()
         var firstRow: View? = null
         var lastSection: String? = null
+        // Settings cards mode: one solid rounded card per section,
+        // title inside card top, hairline dividers between rows.
+        var card: LinearLayout? = null
+        var rowsInCard = 0
         for (item in items) {
             if (item.section != null && item.section != lastSection) {
                 lastSection = item.section
-                panelRows.addView(TextView(this).apply {
-                    text = item.section.uppercase()
-                    setTextColor(MUTED)
-                    textSize = 11.5f
-                    letterSpacing = 0.14f
-                    typeface = UiFonts.mediumOrDefault()
-                    setPadding(dp(6), dp(16), dp(6), dp(6))
-                })
+                if (cards) {
+                    rowsInCard = 0
+                    card = LinearLayout(this).apply {
+                        orientation = LinearLayout.VERTICAL
+                        background = UiStyle.roundedStrokeDp(
+                            this@MainActivity, UiStyle.SURFACE,
+                            UiStyle.BORDER_SUBTLE, radius = 18, strokeWidthDp = 1f
+                        )
+                        setPadding(dp(6), dp(10), dp(6), dp(10))
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { setMargins(0, dp(6), 0, dp(10)) }
+                        addView(TextView(this@MainActivity).apply {
+                            text = item.section
+                            setTextColor(TEXT)
+                            textSize = 13f
+                            letterSpacing = 0.04f
+                            typeface = UiFonts.semiBoldOrDefault()
+                            setPadding(dp(12), dp(4), dp(12), dp(8))
+                        })
+                    }
+                    panelRows.addView(card)
+                } else {
+                    panelRows.addView(TextView(this).apply {
+                        text = item.section.uppercase()
+                        setTextColor(MUTED)
+                        textSize = 11.5f
+                        letterSpacing = 0.14f
+                        typeface = UiFonts.mediumOrDefault()
+                        setPadding(dp(6), dp(16), dp(6), dp(6))
+                    })
+                }
             }
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3294,7 +3445,12 @@ class MainActivity : Activity() {
                     )
                     addState(
                         intArrayOf(),
-                        UiStyle.roundedStrokeDp(this@MainActivity, UiStyle.ROW_BG, UiStyle.BORDER_SUBTLE, radius = 14, strokeWidthDp = 1f)
+                        if (cards) android.graphics.drawable.ColorDrawable(
+                            android.graphics.Color.TRANSPARENT
+                        ) else UiStyle.roundedStrokeDp(
+                            this@MainActivity, UiStyle.ROW_BG,
+                            UiStyle.BORDER_SUBTLE, radius = 14, strokeWidthDp = 1f
+                        )
                     )
                 }
                 if (isTv) {
@@ -3307,7 +3463,7 @@ class MainActivity : Activity() {
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { setMargins(0, dp(4), 0, dp(4)) }
+                ).apply { setMargins(0, if (cards) 0 else dp(4), 0, if (cards) 0 else dp(4)) }
                 focusScale(this, 1.02f)
                 setOnClickListener {
                     // Toggle squash on state rows, then act.
@@ -3379,7 +3535,20 @@ class MainActivity : Activity() {
                 }
                 row.addView(pill(item.value, fill, color))
             }
-            panelRows.addView(row)
+            if (cards && card != null) {
+                if (rowsInCard > 0) {
+                    card!!.addView(View(this).apply {
+                        setBackgroundColor(UiStyle.BORDER_SUBTLE)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, dp(1)
+                        ).apply { setMargins(dp(52), 0, dp(12), 0) }
+                    })
+                }
+                rowsInCard++
+                card!!.addView(row)
+            } else {
+                panelRows.addView(row)
+            }
             if (firstRow == null) firstRow = row
         }
         panelContainer.visibility = View.VISIBLE
@@ -3884,7 +4053,7 @@ class MainActivity : Activity() {
                 description = AdBlocker.stateLabel(), chevron = true
             ) { showAbout() }
         )
-        showPanel("Settings", AdBlocker.stateLabel(), items)
+        showPanel("Settings", AdBlocker.stateLabel(), items, cards = true)
     }
 
     private fun confirmClearData() {

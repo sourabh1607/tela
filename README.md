@@ -84,7 +84,7 @@ GitHub Release with both APKs attached.
 
 | Version | What changed | Release / APKs | Branch |
 |---|---|---|---|
-| **v0.2.3** | Phone polish: true immersive landscape fullscreen (HTML5 + native player, fit/zoom), auto-hiding address/toolbar, Chrome-like tab grid (swipe to close), address editor with local suggestions, long-press link menu, theme switch keeps all tabs | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.3) | `release/0.2.3` |
+| **v0.2.3** | Phone polish: true immersive landscape fullscreen (HTML5 + native player, fit/zoom), auto-hiding address/toolbar, Chrome-like tab manager (accent New Tab button, count pill, search your tabs, thumbnail cards, swipe to close), address editor with local suggestions, long-press link menu, theme switch keeps all tabs | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.3) | `release/0.2.3` |
 | v0.2.2 | UI polish (vector icons, shared UiStyle, phone insets/host-only address, player centre button + seek preview), engine ref-counting, multi-part-TLD same-site fix, intent-gesture guard | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.2) | `release/0.2.2` |
 | v0.2.1 | YouTube seek bug fix (main video no longer fast-forwarded/ended), Brave/uBO-style JSON ad pruning, strict ad detection | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.1) | `release/0.2.1` |
 | v0.2.0 | Phone support (touch chrome, history/downloads/find/share, private tabs, player touch controls) + WireGuard VPN client with ranked free providers | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.0) | `release/0.2.0` |

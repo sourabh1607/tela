@@ -36,6 +36,12 @@ object UiStyle {
     var BORDER = 0xFF26314F.toInt()
     var BORDER_SUBTLE = 0xFF202A45.toInt()
     var ACCENT = 0xFF8B7CFF.toInt()
+    val ON_ACCENT: Int
+        get() {
+            val lum = (0.299 * Color.red(ACCENT) + 0.587 * Color.green(ACCENT) +
+                0.114 * Color.blue(ACCENT)) / 255.0
+            return if (lum > 0.62) 0xFF10131A.toInt() else Color.WHITE
+        }
     var ACCENT_BRIGHT = 0xFFA79BFF.toInt()
     var ACCENT2 = 0xFF38E1FF.toInt()
     const val PEACH = 0xFFFFB199.toInt()

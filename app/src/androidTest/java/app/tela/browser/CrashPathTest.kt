@@ -206,7 +206,7 @@ class CrashPathTest {
                 )
                 press(KeyEvent.KEYCODE_MENU)
                 waitForText(scenario, "Shield for example.com")
-                waitForText(scenario, "VPN (WireGuard)")
+                waitForText(scenario, "WireGuard")
                 screenshot("06-phone-menu")
                 press(KeyEvent.KEYCODE_BACK)
                 Thread.sleep(600)
@@ -382,7 +382,7 @@ class CrashPathTest {
             val isPhone = !cursorVisible(scenario)
             press(KeyEvent.KEYCODE_MENU)
             waitForText(scenario, "Shield for example.com")
-            waitForText(scenario, "VPN (WireGuard)")
+            waitForText(scenario, "WireGuard")
             if (isPhone) {
                 waitForText(scenario, "History")
                 waitForText(scenario, "Downloads")
@@ -397,7 +397,7 @@ class CrashPathTest {
             var clickedTabs = false
             scenario.onActivity { activity ->
                 val rows = mutableListOf<View>()
-                collectByText(activity.window.decorView, "Tabs", rows)
+                collectByText(activity.window.decorView, "Tab manager", rows)
                 val row = rows.firstOrNull { it.isShown }
                 if (row != null) {
                     var target: View? = row
@@ -408,8 +408,10 @@ class CrashPathTest {
                 }
             }
             assertTrue("tabs row clickable", clickedTabs)
-            waitForText(scenario, "+ New tab")
-            waitForText(scenario, "+ New private tab")
+            // Tab manager actions are icon buttons now (content
+            // descriptions, no "+ New tab" text label).
+            waitForDescription(scenario, "New tab")
+            waitForDescription(scenario, "New private tab")
             screenshot("10-tab-switcher")
             press(KeyEvent.KEYCODE_BACK)
             Thread.sleep(600)
@@ -563,6 +565,21 @@ class CrashPathTest {
             Thread.sleep(400)
         }
         fail("Timed out waiting for text '$needle'; saw ${texts(scenario)}")
+    }
+
+    private fun waitForDescription(
+        scenario: ActivityScenario<MainActivity>, description: String
+    ) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            var found = false
+            scenario.onActivity { activity ->
+                found = findByDescription(activity.window.decorView, description) != null
+            }
+            if (found) return
+            Thread.sleep(400)
+        }
+        fail("Timed out waiting for description '$description'; saw ${texts(scenario)}")
     }
 
     private fun waitForWebViewUrl(
