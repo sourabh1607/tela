@@ -1887,47 +1887,7 @@ class MainActivity : Activity() {
               }catch(e){}
             })();
         """.trimIndent()
-        val youTubeScript = if (!isYouTube) "" else """
-            (function(){
-              try{
-                if(window.__telaYt) return; window.__telaYt=1;
-                var mutedByUs=false, rateByUs=false;
-                var css='.ytp-ad-overlay-container,.ytp-ad-text-overlay,'+
-                  '#masthead-ad,ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,'+
-                  'ytd-display-ad-renderer,#player-ads,.ytp-ad-image-overlay,'+
-                  'tp-yt-paper-dialog.ytd-popup-container{display:none !important;}';
-                var st=document.createElement('style'); st.textContent=css;
-                (document.head||document.documentElement).appendChild(st);
-                function tick(){
-                  try{
-                    var skip=document.querySelector(
-                      '.ytp-skip-ad-button,.ytp-ad-skip-button,'+
-                      '.ytp-ad-skip-button-modern,button.ytp-ad-skip-button-slot,'+
-                      '[class*="skip-ad"],[id*="skip-button"]');
-                    if(skip){ skip.click(); return; }
-                    var player=document.querySelector(
-                      '#movie_player,.html5-video-player,ytlr-player,div[class*="player"]');
-                    var adShowing=!!document.querySelector(
-                      '.ad-showing,.ytp-ad-player-overlay,.ytp-ad-module,'+
-                      '[class*="ad-showing"],[class*="AdOverlay"]');
-                    var v=document.querySelector('video');
-                    if(adShowing && v){
-                      if(!v.muted){ v.muted=true; mutedByUs=true; }
-                      if(v.playbackRate<8){ v.playbackRate=16; rateByUs=true; }
-                      if(isFinite(v.duration) && v.duration>0 &&
-                         v.currentTime<v.duration-0.5){
-                        try{ v.currentTime=v.duration-0.1; }catch(e){}
-                      }
-                    }else if(v){
-                      if(mutedByUs){ v.muted=false; mutedByUs=false; }
-                      if(rateByUs){ v.playbackRate=1; rateByUs=false; }
-                    }
-                  }catch(e){}
-                }
-                tick(); setInterval(tick,500);
-              }catch(e){}
-            })();
-        """.trimIndent()
+        val youTubeScript = if (!isYouTube) "" else YouTubeAdPolicy.script()
         try {
             webView.evaluateJavascript(script + youTubeScript, null)
         } catch (e: Throwable) {

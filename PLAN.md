@@ -529,3 +529,25 @@ provider ranking); instrumentation now 6 (existing 5 made
 form-factor-conditional — cursor assertions only on TV, phone chrome
 assertions on phone — plus phoneChromeMenuAndTabsSmoke). Parent runs
 Test Lab before install; repo publish waits for that pass.
+
+### v0.2.1 (30 Dec 2026) — YouTube seek bug fix, Brave-style pruning
+
+Sourabh on phone v0.2.0: playing a YouTube video fast-forwarded and
+ended the MAIN video. Root cause: v0.1.4 YouTube JS detected ads via
+`.ytp-ad-module`/`[class*="AdOverlay"]`, present in DOM with no ad, so
+it always muted + playbackRate=16 + seeked currentTime=duration-0.1.
+Fix (YouTubeAdPolicy.kt, unit-tested): seek removed entirely (never seek
+YouTube video); strict detection only (`#movie_player.ad-showing` /
+`.html5-video-player.ad-showing` PLUS visible ad evidence with text);
+skip click only on a visible, enabled, specifically-classed skip button;
+mute+rate capped 4x only during a strict ad, user's prior mute/rate
+saved and restored on ad end/visibilitychange/ended/pagehide;
+Brave/uBO-style JSON pruning injected with the ad guard (JSON.parse
+wrapper recursively deletes adPlacements/adSlots/playerAds/
+adBreakHeartbeatParams, depth-limited, fail-open; ytInitialPlayerResponse
+pruned + setter trapped) — this is what actually prevents most instream
+ads; overlay-hiding CSS kept. Honest limit: first-party YouTube ads are
+mitigated/pruned, not guaranteed removed (server-stitched or new key
+names can slip through); uncertain detection now does nothing instead
+of harming playback. Tests: +4 JVM (prune keys, strict selectors,
+no-seek/no-16x regression, restore logic) = 41 total.

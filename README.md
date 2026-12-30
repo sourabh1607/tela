@@ -19,13 +19,13 @@ bookmarks, strong ad blocking, and video playback that doesn't buffer.
 
 ## Download
 
-Latest release: **[Tela v0.2.0](https://github.com/sourabh1607/tela/releases/tag/v0.2.0)**
+Latest release: **[Tela v0.2.1](https://github.com/sourabh1607/tela/releases/tag/v0.2.1)**
 — same APK works on TV and phone; the UI adapts to the device.
 
 | APK | For |
 |---|---|
-| [tela-0.2.0-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.0/tela-0.2.0-arm64-v8a.apk) | Most modern TVs and phones — try this first |
-| [tela-0.2.0-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.0/tela-0.2.0-armeabi-v7a.apk) | Older 32-bit devices — use if the arm64 APK refuses to install |
+| [tela-0.2.1-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.1/tela-0.2.1-arm64-v8a.apk) | Most modern TVs and phones — try this first |
+| [tela-0.2.1-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.1/tela-0.2.1-armeabi-v7a.apk) | Older 32-bit devices — use if the arm64 APK refuses to install |
 
 Every version's APKs are on the
 [Releases page](https://github.com/sourabh1607/tela/releases).
@@ -84,7 +84,8 @@ GitHub Release with both APKs attached.
 
 | Version | What changed | Release / APKs | Branch |
 |---|---|---|---|
-| **v0.2.0** | Phone support (touch chrome, history/downloads/find/share, private tabs, player touch controls) + WireGuard VPN client with ranked free providers | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.0) | `release/0.2.0` |
+| **v0.2.1** | YouTube seek bug fix (main video no longer fast-forwarded/ended), Brave/uBO-style JSON ad pruning, strict ad detection | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.1) | `release/0.2.1` |
+| v0.2.0 | Phone support (touch chrome, history/downloads/find/share, private tabs, player touch controls) + WireGuard VPN client with ranked free providers | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.0) | `release/0.2.0` |
 | v0.1.4 | Popunder/click-catcher/ad-redirect blocking, fallback blocklist, shield diagnostics, YouTube ad mitigation. Test Lab 5/5 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.4) | `release/0.1.4` |
 | v0.1.3 | Cursor-first navigation, hold-OK menu, YouTube leanback, auto native player, new icon. Test Lab 4/4 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.3) | `release/0.1.3` |
 | v0.1.2 | Page-load crash fix, new identity, favicons. Test Lab 3/3, verified on a real TV | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.2) | `release/0.1.2` |
@@ -135,7 +136,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.2.0-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.2.1-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.
@@ -200,6 +201,14 @@ A system VPN app also covers Tela — Android allows one VPN at a time.
 
 ## Changelog
 
+- **0.2.1** — YouTube bug fix: v0.2.0 could fast-forward and end the
+  main video (ad detection matched always-present DOM nodes, then
+  seeked to the end). Seek removed entirely; ads pruned Brave/uBO style
+  from player JSON (`adPlacements`/`adSlots`/`playerAds`), strict
+  `ad-showing`-on-player detection plus visible ad evidence before any
+  mute/rate change (capped 4x, prior mute/rate restored), skip clicked
+  only when visibly shown. First-party YouTube ads mitigated, not
+  guaranteed removed. 41 JVM unit tests.
 - **0.2.0** — Phone support + WireGuard VPN (see above). TV behaviour
   unchanged (form-factor detection; explicit settings win over
   form-factor defaults). 37 JVM unit tests; instrumentation expanded
@@ -275,7 +284,7 @@ Key design decisions:
 
 ## Testing
 
-- **37 JVM unit tests** (v0.2.0): fallback-blocklist matching, host
+- **41 JVM unit tests** (v0.2.1): fallback-blocklist matching, host
   extraction, popup/navigation policy, request typing.
 - **Firebase Test Lab instrumentation** (`CrashPathTest`, virtual Arm
   device, API 36) before every install: homepage render, bookmark page
