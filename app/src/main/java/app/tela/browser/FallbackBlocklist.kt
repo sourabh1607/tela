@@ -78,9 +78,9 @@ object FallbackBlocklist {
         "coinzilla.com", "cointraffic.io", "bitmedia.io", "adbit.biz",
         "poponclick.com", "popunder.ru", "clickunder.net", "onclickads.net",
         "onclickmax.com", "onclicksuper.com", "onclickperformance.com",
-        "adnow.com", "adreactor.com", "adroll.com", "adroll.com",
+        "adnow.com", "adreactor.com", "adroll.com",
         "retargeting.biz", "justpremium.com", "yieldmo.com", "yieldlab.net",
-        "adsupply.com", "adSupply.com", "adtechus.com", "atwola.com",
+        "adsupply.com", "adtechus.com", "atwola.com",
         "advertising.com", "adlegend.com", "adition.com", "adk2.com",
         "admarketplace.net", "adnimation.com", "adperium.com",
         "adplxmd.com", "adpushup.com", "adready.com", "adriver.ru",
@@ -91,8 +91,24 @@ object FallbackBlocklist {
         "groupm.com", "mindshare.com", "mediacom.com", "essence.com"
     ).map { it.lowercase() }.toSet()
 
+    /** Common 2-label public suffixes so e.g. bbc.co.uk and adskeeper.co.uk
+     *  are never treated as the same site. */
+    private val TWO_LABEL_SUFFIXES: Set<String> = setOf(
+        "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
+        "com.au", "net.au", "org.au", "edu.au",
+        "co.in", "net.in", "org.in", "gov.in", "ac.in",
+        "co.jp", "ne.jp", "or.jp", "go.jp",
+        "com.br", "com.mx", "co.nz", "co.za", "co.kr",
+        "com.sg", "com.hk", "com.tw", "com.tr", "com.ar"
+    )
+
     @Volatile
     private var derived: Set<String> = emptySet()
+
+    /** Replaces hosts derived from the bundled/updated lists. */
+    fun replaceDerived(hosts: Set<String>) {
+        derived = hosts
+    }
 
     /** Hosts added from the bundled lists at engine init. */
     fun addDerived(hosts: Collection<String>) {
@@ -103,11 +119,17 @@ object FallbackBlocklist {
     val size: Int get() = CURATED.size + derived.size
     val derivedSize: Int get() = derived.size
 
-    /** Registrable-ish domain: last two labels (good enough for ad hosts). */
+    /** Registrable domain (handles common 2-label suffixes like .co.uk). */
     fun registrable(host: String): String {
-        val parts = host.lowercase().trim('.').split('.')
-        return if (parts.size <= 2) host.lowercase()
-        else parts.takeLast(2).joinToString(".")
+        val clean = host.lowercase().trim('.')
+        val parts = clean.split('.')
+        if (parts.size <= 2) return clean
+        val lastTwo = parts.takeLast(2).joinToString(".")
+        return if (parts.size >= 3 && lastTwo in TWO_LABEL_SUFFIXES) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            lastTwo
+        }
     }
 
     private fun listed(host: String): Boolean {

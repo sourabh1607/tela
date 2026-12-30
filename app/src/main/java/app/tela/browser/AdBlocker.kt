@@ -8,6 +8,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Owns the adblock-rust engine: loading the bundled seed lists, caching the
@@ -47,8 +48,47 @@ object AdBlocker {
     }
     private val loading = AtomicBoolean(false)
 
+    /**
+     * Ref-counted wrapper around the native engine pointer so swapping
+     * engines during a filter update can never free a handle while an
+     * intercept/cosmetic thread is still calling into it.
+     */
+    private class EngineRef(val handle: Long) {
+        private val refs = AtomicInteger(1)
+
+        fun retain(): Boolean {
+            while (true) {
+                val cur = refs.get()
+                if (cur <= 0) return false
+                if (refs.compareAndSet(cur, cur + 1)) return true
+            }
+        }
+
+        fun release() {
+            if (refs.decrementAndGet() == 0) {
+                try {
+                    NativeAdblock.nativeDestroy(handle)
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Destroying old engine failed", e)
+                }
+            }
+        }
+    }
+
     @Volatile
-    private var handle: Long = 0L
+    private var engineRef: EngineRef? = null
+
+    private inline fun <T> withEngine(default: T, block: (Long) -> T): T {
+        val ref = engineRef ?: return default
+        if (!ref.retain()) return default
+        return try {
+            block(ref.handle)
+        } catch (e: Throwable) {
+            default
+        } finally {
+            ref.release()
+        }
+    }
 
     @Volatile
     var ready: Boolean = false
@@ -152,15 +192,10 @@ object AdBlocker {
         Log.i(TAG, "Adblock self-test: $selfTest")
     }
 
-    fun shouldBlock(url: String, sourceUrl: String, requestType: String): Boolean {
-        val current = handle
-        if (current == 0L) return false
-        return try {
-            NativeAdblock.nativeShouldBlock(current, url, sourceUrl, requestType)
-        } catch (e: Throwable) {
-            false
+    fun shouldBlock(url: String, sourceUrl: String, requestType: String): Boolean =
+        withEngine(false) { handle ->
+            NativeAdblock.nativeShouldBlock(handle, url, sourceUrl, requestType)
         }
-    }
 
     data class Cosmetic(
         val hideSelectors: List<String>,
@@ -170,12 +205,8 @@ object AdBlocker {
     )
 
     fun cosmeticFor(url: String): Cosmetic? {
-        val current = handle
-        if (current == 0L) return null
-        val packed = try {
-            NativeAdblock.nativeCosmetic(current, url)
-        } catch (e: Throwable) {
-            null
+        val packed = withEngine<String?>(null) { handle ->
+            NativeAdblock.nativeCosmetic(handle, url)
         } ?: return null
         val parts = packed.split('\u0001')
         if (parts.size < 4) return null
@@ -189,12 +220,8 @@ object AdBlocker {
 
     /** Generic element-hiding CSS for the classes/ids a page actually uses. */
     fun hiddenCss(classes: String, ids: String, exceptions: String): String {
-        val current = handle
-        if (current == 0L) return ""
-        val selectors = try {
-            NativeAdblock.nativeHiddenSelectors(current, classes, ids, exceptions)
-        } catch (e: Throwable) {
-            null
+        val selectors = withEngine<String?>(null) { handle ->
+            NativeAdblock.nativeHiddenSelectors(handle, classes, ids, exceptions)
         } ?: return ""
         val list = selectors.split('\n').filter { it.isNotBlank() }
         if (list.isEmpty()) return ""
@@ -257,18 +284,23 @@ object AdBlocker {
         return builder.toString()
     }
 
-    private fun loadEngine(context: Context, store: Store) {
-        ensureSeedLists(context)
-        val rules = readAllLists(context)
-        val hash = sha256(rules)
-        store.filterRuleCount = rules.lineSequence().count { line ->
+    private fun prepareRules(rules: String, store: Store): String {
+        val count = rules.lineSequence().count { line ->
             val trimmed = line.trim()
             trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")
         }
-        ruleCount = store.filterRuleCount
+        store.filterRuleCount = count
+        ruleCount = count
         // Baseline blocking must never be zero: feed the fallback
         // host blocklist from the same lists the engine uses.
-        FallbackBlocklist.addDerived(FallbackBlocklist.extractHosts(rules))
+        FallbackBlocklist.replaceDerived(FallbackBlocklist.extractHosts(rules))
+        return sha256(rules)
+    }
+
+    private fun loadEngine(context: Context, store: Store) {
+        ensureSeedLists(context)
+        val rules = readAllLists(context)
+        val hash = prepareRules(rules, store)
 
         val cache = cacheFile(context)
         val cachedHash = try {
@@ -280,7 +312,7 @@ object AdBlocker {
             val restored = NativeAdblock.nativeCreateFromSerialized(cache.readBytes())
             if (restored != 0L) {
                 swapEngine(restored)
-                Log.i(TAG, "Adblock engine restored from cache (${store.filterRuleCount} rules)")
+                Log.i(TAG, "Adblock engine restored from cache ($ruleCount rules)")
                 return
             }
         }
@@ -290,13 +322,8 @@ object AdBlocker {
     private fun rebuildEngine(context: Context, store: Store): Boolean {
         val rules = readAllLists(context)
         if (rules.isBlank()) return false
-        store.filterRuleCount = rules.lineSequence().count { line ->
-            val trimmed = line.trim()
-            trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")
-        }
-        ruleCount = store.filterRuleCount
-        FallbackBlocklist.addDerived(FallbackBlocklist.extractHosts(rules))
-        return rebuildFromRules(context, rules, sha256(rules))
+        val hash = prepareRules(rules, store)
+        return rebuildFromRules(context, rules, hash)
     }
 
     private fun rebuildFromRules(context: Context, rules: String, hash: String): Boolean {
@@ -308,11 +335,16 @@ object AdBlocker {
             TAG,
             "Adblock engine compiled in ${System.currentTimeMillis() - started} ms"
         )
-        // Cache the compiled engine so the next launch is instant.
+        // Cache the compiled engine atomically so a power loss never leaves a corrupt file.
         try {
             val serialized = NativeAdblock.nativeSerialize(created)
             if (serialized != null) {
-                cacheFile(context).writeBytes(serialized)
+                val tmpCache = File(cacheFile(context).parentFile, "engine.dat.tmp")
+                tmpCache.writeBytes(serialized)
+                if (!tmpCache.renameTo(cacheFile(context))) {
+                    tmpCache.copyTo(cacheFile(context), overwrite = true)
+                    tmpCache.delete()
+                }
                 hashFile(context).writeText(hash)
             }
         } catch (e: Throwable) {
@@ -322,20 +354,10 @@ object AdBlocker {
     }
 
     private fun swapEngine(newHandle: Long) {
-        val old = handle
-        handle = newHandle
+        val old = engineRef
+        engineRef = EngineRef(newHandle)
         ready = true
-        if (old != 0L) {
-            // Give in-flight intercept calls a moment before freeing.
-            executor.execute {
-                Thread.sleep(1000)
-                try {
-                    NativeAdblock.nativeDestroy(old)
-                } catch (e: Throwable) {
-                    Log.w(TAG, "Destroying old engine failed", e)
-                }
-            }
-        }
+        old?.release()
     }
 
     // ---- List updates -------------------------------------------------------
@@ -343,10 +365,11 @@ object AdBlocker {
     private fun maybeUpdateLists(context: Context, store: Store) {
         val last = store.lastFilterUpdate
         if (last != 0L && System.currentTimeMillis() - last < UPDATE_INTERVAL_MS) return
-        if (downloadLists(context)) {
-            if (rebuildEngine(context, store)) {
-                store.lastFilterUpdate = System.currentTimeMillis()
-            }
+        if (downloadLists(context) && rebuildEngine(context, store)) {
+            store.lastFilterUpdate = System.currentTimeMillis()
+            state = State.READY
+            failureReason = null
+            runSelfTest()
         }
     }
 
@@ -378,7 +401,7 @@ object AdBlocker {
             connection = URL(url).openConnection() as HttpURLConnection
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
-            connection.setRequestProperty("User-Agent", "Tela/0.1 (Android TV)")
+            connection.setRequestProperty("User-Agent", "Tela/0.2 (Android)")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return false
             connection.inputStream.use { input ->
                 target.outputStream().use { output -> input.copyTo(output) }

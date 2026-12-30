@@ -102,7 +102,7 @@ object Urls {
             }
             path.startsWith("/shorts/") || path.startsWith("/live/") ||
                 path.startsWith("/embed/") -> {
-                val id = path.substringAfterLast('/').takeIf { it.isNotBlank() }
+                val id = path.trimEnd('/').substringAfterLast('/').takeIf { it.isNotBlank() }
                 if (id == null) null
                 else "https://www.youtube.com/tv#/watch/video/$id"
             }
@@ -135,6 +135,7 @@ object Urls {
             a.contains("text/html") -> return "subdocument"
             a.startsWith("image/") -> return "image"
             a.contains("text/css") -> return "stylesheet"
+            a.contains("javascript") -> return "script"
             a.contains("font/") || a.contains("application/font") -> return "font"
             a.startsWith("video/") || a.startsWith("audio/") -> return "media"
         }

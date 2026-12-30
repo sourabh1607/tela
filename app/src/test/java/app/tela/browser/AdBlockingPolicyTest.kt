@@ -70,6 +70,21 @@ class AdBlockingPolicyTest {
     }
 
     @Test
+    fun multiPartTldTreatedAsSeparateSites() {
+        // bbc.co.uk and adskeeper.co.uk share "co.uk" but are NOT same-site.
+        assertEquals("bbc.co.uk", FallbackBlocklist.registrable("www.bbc.co.uk"))
+        assertEquals("adskeeper.co.uk", FallbackBlocklist.registrable("cdn.adskeeper.co.uk"))
+        assertTrue(FallbackBlocklist.isBlockedHost("adskeeper.co.uk", "www.bbc.co.uk"))
+        assertFalse(
+            NavigationAdPolicy.shouldAllowPopup(
+                shieldOn = true,
+                targetUrl = "https://adskeeper.co.uk/pop",
+                currentPageUrl = "https://www.bbc.co.uk/news"
+            )
+        )
+    }
+
+    @Test
     fun extractHostsOnlyPlainWholeHostRules() {
         val rules = """
             ||popads.net^

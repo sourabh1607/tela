@@ -45,6 +45,14 @@ class Store(context: Context) {
         get() = prefs.getBoolean(KEY_SHIELD, true)
         set(value) = prefs.edit().putBoolean(KEY_SHIELD, value).apply()
 
+    var themeName: String
+        get() = prefs.getString(KEY_THEME, "Ribbon") ?: "Ribbon"
+        set(value) = prefs.edit().putString(KEY_THEME, value).apply()
+
+    var restoreUrl: String
+        get() = prefs.getString(KEY_RESTORE_URL, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_RESTORE_URL, value).apply()
+
     var searchEngine: SearchEngine
         get() = try {
             SearchEngine.valueOf(prefs.getString(KEY_SEARCH, SearchEngine.GOOGLE.name)!!)
@@ -274,6 +282,8 @@ class Store(context: Context) {
 
     companion object {
         private const val KEY_SHIELD = "shield"
+        private const val KEY_THEME = "theme"
+        private const val KEY_RESTORE_URL = "restore_url"
         private const val KEY_SEARCH = "search_engine"
         private const val KEY_DESKTOP_UA = "desktop_ua"
         private const val KEY_QUALITY_CAP = "quality_cap"

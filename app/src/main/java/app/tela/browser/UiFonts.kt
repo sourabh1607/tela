@@ -31,13 +31,25 @@ object UiFonts {
         bold = res.getFont(R.font.inter_bold)
     }
 
+    fun mediumOrDefault(): Typeface =
+        if (::medium.isInitialized) medium else Typeface.create("sans-serif-medium", Typeface.NORMAL)
+
+    fun semiBoldOrDefault(): Typeface =
+        if (::semiBold.isInitialized) semiBold else Typeface.create("sans-serif-medium", Typeface.BOLD)
+
     fun apply(root: View) {
         if (!::regular.isInitialized) return
         when (root) {
-            is TextView -> root.typeface = when {
-                root.textSize / root.resources.displayMetrics.scaledDensity >= 26f -> semiBold
-                root.textSize / root.resources.displayMetrics.scaledDensity >= 14.5f -> medium
-                else -> regular
+            is TextView -> {
+                if (root.typeface === medium || root.typeface === semiBold || root.typeface === bold) {
+                    return
+                }
+                val sp = root.textSize / root.resources.displayMetrics.scaledDensity
+                root.typeface = when {
+                    sp >= 26f -> semiBold
+                    sp >= 14.5f -> medium
+                    else -> regular
+                }
             }
             is ViewGroup -> for (i in 0 until root.childCount) apply(root.getChildAt(i))
         }

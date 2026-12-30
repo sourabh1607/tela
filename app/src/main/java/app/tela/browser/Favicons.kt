@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Handler
 import android.os.Looper
+import android.util.LruCache
 import android.widget.ImageView
 import java.io.File
 import java.net.HttpURLConnection
@@ -23,11 +24,11 @@ object Favicons {
         Thread(runnable, "tela-favicon").apply { isDaemon = true }
     }
     private val main = Handler(Looper.getMainLooper())
-    private val memory = HashMap<String, Bitmap>()
+    private val memory = LruCache<String, Bitmap>(32)
 
     fun load(context: Context, host: String, into: ImageView) {
         if (host.isBlank()) return
-        synchronized(memory) { memory[host] }?.let {
+        memory.get(host)?.let {
             into.setImageBitmap(it)
             into.visibility = android.view.View.VISIBLE
             return
@@ -40,7 +41,7 @@ object Favicons {
             } catch (e: Throwable) {
                 null
             } ?: return@execute
-            synchronized(memory) { memory[host] = bitmap }
+            memory.put(host, bitmap)
             main.post {
                 if (into.tag == host) {
                     into.setImageBitmap(bitmap)
@@ -64,7 +65,7 @@ object Favicons {
             ).openConnection() as HttpURLConnection
             connection.connectTimeout = 6_000
             connection.readTimeout = 6_000
-            connection.setRequestProperty("User-Agent", "Tela/0.1 (Android TV)")
+            connection.setRequestProperty("User-Agent", "Tela/0.2 (Android)")
             if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
             val bytes = connection.inputStream.use { it.readBytes() }
             if (bytes.size < 100) return null

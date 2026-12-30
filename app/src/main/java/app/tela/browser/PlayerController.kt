@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Typeface
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.graphics.drawable.ClipDrawable
@@ -20,12 +19,15 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowInsets
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Locale
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -84,40 +86,42 @@ class PlayerController(
         )
     }
 
-    private fun dp(value: Int): Int =
-        (value * context.resources.displayMetrics.density).toInt()
+    private fun dp(value: Int): Int = UiStyle.dp(context, value)
 
     private fun rounded(fill: Int, radius: Int = 999): GradientDrawable =
-        GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(radius).toFloat()
-            setColor(fill)
-        }
+        UiStyle.rounded(context, fill, radius = radius)
+
+    private var isSeeking = false
+    private var overlayVisible = false
 
     private val titleView = TextView(context).apply {
         setTextColor(Color.WHITE)
-        textSize = if (isTv) 24f else 18f
-        typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        textSize = if (isTv) 24f else 17f
+        typeface = UiFonts.semiBoldOrDefault()
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
     private val qualityBadge = TextView(context).apply {
         text = "Auto"
-        setTextColor(0xFFFFFFFF.toInt())
-        textSize = 13f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = rounded(0xFF8B7CFF.toInt())
-        setPadding(dp(12), dp(4), dp(12), dp(4))
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        typeface = UiFonts.mediumOrDefault()
+        background = UiStyle.roundedStrokeDp(context, UiStyle.ACCENT, radius = 999)
+        setPadding(dp(11), dp(4), dp(11), dp(4))
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginStart = dp(10) }
     }
     private val seekBar = SeekBar(context).apply {
         isFocusable = false
         isClickable = !isTv
         splitTrack = false
         max = 1000
-        val track = rounded(0x59FFFFFF, radius = 999)
+        val track = rounded(0x4DFFFFFF, radius = 999)
         val progress = ClipDrawable(
-            rounded(0xFF8B7CFF.toInt(), radius = 999),
+            rounded(UiStyle.ACCENT, radius = 999),
             Gravity.START,
             ClipDrawable.HORIZONTAL
         )
@@ -127,72 +131,78 @@ class PlayerController(
         }
         thumb = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xFF8B7CFF.toInt())
+            setColor(UiStyle.ACCENT_BRIGHT)
             setStroke(dp(2), Color.WHITE)
             setSize(dp(16), dp(16))
         }
         thumbOffset = dp(8)
         layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, dp(16)
-        ).apply { setMargins(0, dp(14), 0, dp(6)) }
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(if (isTv) 16 else 24)
+        ).apply { setMargins(0, dp(12), 0, dp(6)) }
     }
     private val timeView = TextView(context).apply {
-        setTextColor(0xFFCBD5E1.toInt())
-        textSize = 15f
+        setTextColor(UiStyle.TEXT_SECONDARY)
+        textSize = if (isTv) 15f else 13f
+        typeface = UiFonts.mediumOrDefault()
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
     private val bufferingView = TextView(context).apply {
         text = "Buffering…"
-        setTextColor(0xFFFFC9A8.toInt())
-        textSize = 13f
-        background = rounded(0xFF3A2415.toInt())
+        setTextColor(UiStyle.WARN)
+        textSize = 12.5f
+        typeface = UiFonts.mediumOrDefault()
+        background = rounded(UiStyle.WARN_BG)
         setPadding(dp(12), dp(4), dp(12), dp(4))
         visibility = View.GONE
     }
     private fun hintChip(key: String, action: String): LinearLayout =
-        LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(TextView(context).apply {
-                text = key
-                setTextColor(0xFFF2F4F8.toInt())
-                textSize = 12f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(8).toFloat()
-                    setColor(0xFF1B2340.toInt())
-                    setStroke(dp(1), 0xFF2E3A5F.toInt())
-                }
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-            })
-            addView(TextView(context).apply {
-                text = action
-                setTextColor(0xFF8A97A5.toInt())
-                textSize = 13f
-                setPadding(dp(8), 0, dp(20), 0)
-            })
-        }
+        UiStyle.keyChip(context, key, action)
     private val diagnosticsView = TextView(context).apply {
-        setTextColor(0xFF7EE2A0.toInt())
-        textSize = 13f
-        background = rounded(0xB30B0F14.toInt(), radius = 12)
+        setTextColor(UiStyle.GREEN)
+        textSize = 12.5f
+        typeface = UiFonts.mediumOrDefault()
+        background = UiStyle.roundedStrokeDp(
+            context, 0xCC0B0F14.toInt(), UiStyle.BORDER_SUBTLE, radius = 12, strokeWidthDp = 1f
+        )
         setPadding(dp(14), dp(8), dp(14), dp(8))
         visibility = View.GONE
     }
     private val bufferingSpinner = ProgressBar(context).apply {
-        indeterminateTintList = ColorStateList.valueOf(0xFF8B7CFF.toInt())
-        layoutParams = FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER)
+        indeterminateTintList = ColorStateList.valueOf(UiStyle.ACCENT)
+        layoutParams = FrameLayout.LayoutParams(dp(60), dp(60), Gravity.CENTER)
         visibility = View.GONE
+    }
+    private val backButton = ImageButton(context).apply {
+        setImageDrawable(UiStyle.icon(context, R.drawable.ic_back, Color.WHITE, 22))
+        background = rounded(0x88101624.toInt(), radius = 999)
+        contentDescription = "Exit player"
+        layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START)
+            .apply { setMargins(dp(16), dp(16), 0, 0) }
+        visibility = View.GONE
+        setOnClickListener { exit() }
+    }
+    private val centerPlayButton = ImageButton(context).apply {
+        setImageDrawable(UiStyle.icon(context, R.drawable.ic_pause, Color.WHITE, 30))
+        background = UiStyle.roundedStrokeDp(
+            context, 0x99101624.toInt(), UiStyle.BORDER, radius = 999, strokeWidthDp = 1f
+        )
+        contentDescription = "Play or pause"
+        layoutParams = FrameLayout.LayoutParams(dp(68), dp(68), Gravity.CENTER)
+        visibility = View.GONE
+        setOnClickListener {
+            val exoPlayer = player ?: return@setOnClickListener
+            if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+            showOverlay()
+        }
     }
     private val overlay = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         background = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(0x00000000, 0x99000000.toInt(), 0xE6000000.toInt())
+            intArrayOf(0x00000000, 0xA607090F.toInt(), 0xEB07090F.toInt())
         )
-        if (isTv) setPadding(dp(48), dp(56), dp(48), dp(30))
-        else setPadding(dp(20), dp(28), dp(20), dp(18))
+        if (isTv) setPadding(dp(48), dp(56), dp(48), dp(32))
+        else setPadding(dp(20), dp(36), dp(20), dp(20))
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -216,12 +226,12 @@ class PlayerController(
             if (isTv) {
                 addView(hintChip("OK", "play / pause"))
                 addView(hintChip("◀ ▶", "seek 10s"))
-                addView(hintChip("▲", "quality · audio · subtitles"))
+                addView(hintChip("▲", "tracks"))
                 addView(hintChip("Back", "exit"))
             } else {
-                addView(hintChip("Tap", "play / pause"))
-                addView(hintChip("Double-tap sides", "seek 10s"))
-                addView(hintChip("Swipe", "brightness · volume"))
+                addView(hintChip("Tap", "controls"))
+                addView(hintChip("2× tap sides", "±10s"))
+                addView(hintChip("Swipe", "bright · vol"))
             }
         }
         addView(titleRow)
@@ -236,37 +246,83 @@ class PlayerController(
             handler.postDelayed(this, 500)
         }
     }
-    private val hideOverlay = Runnable { overlay.visibility = View.GONE }
+    private val hideOverlay = Runnable { setOverlayVisible(false) }
 
     val isActive: Boolean get() = player != null
 
     private val fullscreenButton = TextView(context).apply {
-        text = "⛶ Fullscreen"
-        setTextColor(0xFFFFFFFF.toInt())
-        textSize = 14f
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = rounded(0xFF8B7CFF.toInt())
-        setPadding(dp(16), dp(8), dp(16), dp(8))
+        text = "Fullscreen"
+        setTextColor(Color.WHITE)
+        textSize = 13f
+        typeface = UiFonts.mediumOrDefault()
+        gravity = Gravity.CENTER_VERTICAL
+        compoundDrawablePadding = dp(6)
+        setCompoundDrawables(
+            UiStyle.icon(context, R.drawable.ic_fullscreen, Color.WHITE, 16),
+            null, null, null
+        )
+        background = rounded(0xCC8B7CFF.toInt())
+        setPadding(dp(14), dp(8), dp(14), dp(8))
         contentDescription = "Fullscreen"
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.WRAP_CONTENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.END
-        ).apply { setMargins(0, dp(18), dp(18), 0) }
+        ).apply { setMargins(0, dp(16), dp(16), 0) }
         visibility = View.GONE
         setOnClickListener { toggleLandscape() }
     }
 
+    private fun updateFullscreenButtonLabel() {
+        val landscape = context.resources.configuration.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        fullscreenButton.text = if (landscape) "Exit" else "Fullscreen"
+        fullscreenButton.setCompoundDrawables(
+            UiStyle.icon(
+                context,
+                if (landscape) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen,
+                Color.WHITE,
+                16
+            ),
+            null, null, null
+        )
+    }
+
+    private fun setOverlayVisible(visible: Boolean) {
+        if (overlayVisible == visible && overlay.visibility == if (visible) View.VISIBLE else View.GONE) {
+            return
+        }
+        overlayVisible = visible
+        val targetAlpha = if (visible) 1f else 0f
+        if (visible) {
+            overlay.visibility = View.VISIBLE
+            if (!isTv) {
+                backButton.visibility = View.VISIBLE
+                fullscreenButton.visibility = View.VISIBLE
+                centerPlayButton.visibility = View.VISIBLE
+                updateFullscreenButtonLabel()
+            }
+        }
+        overlay.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+            if (!overlayVisible) overlay.visibility = View.GONE
+        }.start()
+        if (!isTv) {
+            listOf(backButton, fullscreenButton, centerPlayButton).forEach { v ->
+                v.animate().alpha(targetAlpha).setDuration(180).withEndAction {
+                    if (!overlayVisible) v.visibility = View.GONE
+                }.start()
+            }
+        }
+    }
+
     private fun toggleLandscape() {
         val activity = context as? Activity ?: return
+        val toLandscape = activity.resources.configuration.orientation !=
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
         activity.requestedOrientation =
-            if (activity.resources.configuration.orientation ==
-                android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            ) {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-            }
+            if (toLandscape) ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        fullscreenButton.post { updateFullscreenButtonLabel() }
         showOverlay()
     }
 
@@ -278,6 +334,8 @@ class PlayerController(
     private fun installTouchControls() {
         if (isTv) return
         fullscreenButton.visibility = View.VISIBLE
+        backButton.visibility = View.VISIBLE
+        centerPlayButton.visibility = View.VISIBLE
         seekBar.setOnSeekBarChangeListener(
             object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(
@@ -285,15 +343,22 @@ class PlayerController(
                 ) {
                     val exoPlayer = player ?: return
                     if (fromUser && exoPlayer.duration > 0) {
-                        exoPlayer.seekTo(exoPlayer.duration * progress / 1000)
+                        val previewPos = exoPlayer.duration * progress / 1000
+                        timeView.text = "${formatTime(previewPos)}  /  ${formatTime(exoPlayer.duration)}"
                     }
                 }
 
                 override fun onStartTrackingTouch(bar: SeekBar) {
+                    isSeeking = true
                     handler.removeCallbacks(hideOverlay)
                 }
 
                 override fun onStopTrackingTouch(bar: SeekBar) {
+                    isSeeking = false
+                    val exoPlayer = player
+                    if (exoPlayer != null && exoPlayer.duration > 0) {
+                        exoPlayer.seekTo(exoPlayer.duration * bar.progress / 1000)
+                    }
                     scheduleHideOverlay()
                 }
             }
@@ -306,9 +371,7 @@ class PlayerController(
             context,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    val exoPlayer = player ?: return true
-                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                    showOverlay()
+                    if (overlayVisible) setOverlayVisible(false) else showOverlay()
                     return true
                 }
 
@@ -392,8 +455,38 @@ class PlayerController(
             ).apply { setMargins(dp(28), dp(24), 0, 0) }
         )
         container.addView(overlay)
+        container.addView(backButton)
+        container.addView(centerPlayButton)
         container.addView(fullscreenButton)
         installTouchControls()
+        if (!isTv) {
+            container.setOnApplyWindowInsetsListener { _, insets ->
+                val (top, bottom, left, right) = if (Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
+                    )
+                    listOf(bars.top, bars.bottom, bars.left, bars.right)
+                } else {
+                    @Suppress("DEPRECATION")
+                    listOf(
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetBottom,
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetRight
+                    )
+                }
+                (backButton.layoutParams as FrameLayout.LayoutParams).setMargins(
+                    dp(16) + left, dp(16) + top, 0, 0
+                )
+                (fullscreenButton.layoutParams as FrameLayout.LayoutParams).setMargins(
+                    0, dp(16) + top, dp(16) + right, 0
+                )
+                overlay.setPadding(
+                    dp(20) + left, dp(36), dp(20) + right, dp(20) + bottom
+                )
+                insets
+            }
+        }
         UiFonts.apply(container)
         container.visibility = View.GONE
     }
@@ -402,7 +495,6 @@ class PlayerController(
         stop(savePosition = false)
         current = candidate
         container.visibility = View.VISIBLE
-        overlay.visibility = View.VISIBLE
         titleView.text = candidate.title.ifBlank { Urls.hostOf(candidate.url) }
         diagnosticsView.visibility = if (store.diagnostics) View.VISIBLE else View.GONE
 
@@ -411,11 +503,24 @@ class PlayerController(
         playerView.player = exoPlayer
         exoPlayer.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
+                bufferingView.visibility = View.GONE
+                bufferingSpinner.visibility = View.GONE
                 Toast.makeText(
                     context,
                     "Player error: ${error.errorCodeName}. The web player may still work.",
                     Toast.LENGTH_LONG
                 ).show()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                centerPlayButton.setImageDrawable(
+                    UiStyle.icon(
+                        context,
+                        if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play,
+                        Color.WHITE,
+                        30
+                    )
+                )
             }
 
             override fun onPlaybackStateChanged(state: Int) {
@@ -427,6 +532,7 @@ class PlayerController(
         if (resume > 0) exoPlayer.seekTo(resume)
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
+        setOverlayVisible(true)
         handler.removeCallbacks(tick)
         handler.post(tick)
         scheduleHideOverlay()
@@ -460,6 +566,10 @@ class PlayerController(
     private fun stop(savePosition: Boolean) {
         handler.removeCallbacks(tick)
         handler.removeCallbacks(hideOverlay)
+        isSeeking = false
+        overlayVisible = false
+        overlay.animate().cancel()
+        overlay.alpha = 1f
         val exoPlayer = player ?: return
         val candidate = current
         if (savePosition && candidate != null && exoPlayer.duration > 0) {
@@ -612,8 +722,8 @@ class PlayerController(
             }
             KeyEvent.KEYCODE_DPAD_UP -> showTrackDialog()
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (overlay.visibility == View.VISIBLE) {
-                    overlay.visibility = View.GONE
+                if (overlayVisible) {
+                    setOverlayVisible(false)
                 } else {
                     showOverlay()
                 }
@@ -624,7 +734,7 @@ class PlayerController(
     }
 
     private fun showOverlay() {
-        overlay.visibility = View.VISIBLE
+        setOverlayVisible(true)
         updateOverlay()
         scheduleHideOverlay()
     }
@@ -644,12 +754,16 @@ class PlayerController(
         val height = exoPlayer.videoFormat?.height ?: 0
         qualityBadge.text = if (height > 0) "${height}p" else "Auto"
         if (duration > 0) {
-            seekBar.progress = (position * 1000 / duration).toInt()
-            timeView.text = "${formatTime(position)}  /  ${formatTime(duration)}" +
-                "   ·   ${formatTime(duration - position)} left"
+            if (!isSeeking) {
+                seekBar.progress = (position * 1000 / duration).toInt()
+                timeView.text = "${formatTime(position)}  /  ${formatTime(duration)}" +
+                    "   ·   ${formatTime(duration - position)} left"
+            }
         } else {
-            seekBar.progress = 0
-            timeView.text = formatTime(position) + "   ·   live"
+            if (!isSeeking) {
+                seekBar.progress = 0
+                timeView.text = formatTime(position) + "   ·   LIVE"
+            }
         }
         if (store.diagnostics) {
             val format = exoPlayer.videoFormat
@@ -703,17 +817,17 @@ class PlayerController(
                 val label = when (type) {
                     C.TRACK_TYPE_VIDEO -> {
                         val bitrate = if (format.bitrate > 0) {
-                            " • ${format.bitrate / 1_000_000.0} Mbps"
+                            " • %.1f Mbps".format(format.bitrate / 1_000_000.0)
                         } else ""
-                        "Quality: ${format.width}x${format.height}$bitrate" +
+                        "Quality: ${format.width}×${format.height}$bitrate" +
                             " • ${codecName(format.sampleMimeType)}" +
                             if (group.isTrackSelected(i)) "  ✓" else ""
                     }
                     C.TRACK_TYPE_AUDIO ->
-                        "Audio: ${format.language ?: format.label ?: "track ${i + 1}"}" +
+                        "Audio: ${displayLanguage(format.language, format.label, i)}" +
                             if (group.isTrackSelected(i)) "  ✓" else ""
                     else ->
-                        "Subtitles: ${format.language ?: format.label ?: "track ${i + 1}"}" +
+                        "Subtitles: ${displayLanguage(format.language, format.label, i)}" +
                             if (group.isTrackSelected(i)) "  ✓" else ""
                 }
                 choices.add(TrackChoice(label, type, group, i))
@@ -728,6 +842,17 @@ class PlayerController(
             }
             .show()
         showOverlay()
+    }
+
+    private fun displayLanguage(code: String?, label: String?, index: Int): String {
+        if (!code.isNullOrBlank()) {
+            val name = Locale.forLanguageTag(code).displayLanguage
+            if (name.isNotBlank() && !name.equals("und", ignoreCase = true)) {
+                return name.replaceFirstChar { it.uppercase() }
+            }
+            return code
+        }
+        return label?.takeIf { it.isNotBlank() } ?: "Track ${index + 1}"
     }
 
     private fun applyChoice(choice: TrackChoice) {

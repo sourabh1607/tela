@@ -551,3 +551,42 @@ mitigated/pruned, not guaranteed removed (server-stitched or new key
 names can slip through); uncertain detection now does nothing instead
 of harming playback. Tests: +4 JVM (prune keys, strict selectors,
 no-seek/no-16x regression, restore logic) = 41 total.
+
+### v0.2.2 (30 Dec 2026) — Sourabh's toggles, reviewed
+
+Sourabh uploaded his own modified source (zip incl. .git; extracted
+source-only, .git excluded, build files verified identical to v0.2.1).
+Changes: UiStyle design tokens + 15 vector icons replacing emoji/text
+glyphs, phone insets + host-only address + tab badge, player centre
+button/seek-preview/fullscreen-insets, find match counts, VPN filename
+via OpenableColumns, AdBlocker ref-counted engine swap + atomic cache,
+FallbackBlocklist multi-part-TLD registrable domain + replaceDerived,
+intent links require gesture, popup temp-WebView cleanup, favicon
+LruCache, homepage WebView pause, overlay-guard throttling, CrashPathTest
+content-description assertions. Review fixes: restored curated fallback
+hosts dropped in upload (sharethrough/yandex.ru/clarity.microsoft.com/
+ad.doubleclick.net etc.), phone shield pill still shows fallback-only on
+engine failure, CRLF normalised. Tests 42 JVM (+1 multi-part TLD, shorts
+trailing-slash). Test Lab + publish by parent per standing rule.
+
+## Design principles (Sourabh, 30 Dec 2026)
+
+Avoid vibecoded tells: purple-blue gradient everywhere, gradient hero
+text, emojis in headings, Inter everywhere without display treatment,
+colored-border/glassmorphism cards, low-contrast dark mode, 3 icon boxes,
+badge above headline, Lucide-style icons everywhere, fade-in on scroll,
+inconsistent spacing, em dashes in copy, buzzword copy, serif italic
+accents, grain over gradient. His ribbon icon is gradient/glass by his
+choice and stays; UI must not become gradient/glass soup: solid navy
+surfaces, one accent sparingly (cyan, peach as tiny highlight), high
+contrast, consistent spacing. Transitions: few, cheap, 150-250ms,
+transform/alpha only, no library, no heavy blur: toggle squash,
+origin-aware menu, search expand, tap-pill/focus glide, skeleton
+handoff, button-to-progress where cheap. Skip liquid heart, velocity
+tilt, magnetic button on TV. Ponytail principles throughout.
+v0.2.2 icon: Sourabh's flowing glass ribbon artwork, cropped (no text),
+adaptive foreground + navy background, legacy/round mipmaps, monochrome
+silhouette, 640x360 banner. UI: navy #0A1030, cyan accent, peach glow
+hint, solid surfaces, panel origin animation + shield toggle squash.
+
+Themes v0.2.2: Theme.kt palettes Ribbon/Ink/Paper/Forest/Sunset/Mono, UiStyle tokens applied at start, Settings picker with swatch dots, recreate with restoreUrl so page survives, contrast unit tests.

@@ -193,11 +193,16 @@ class CrashPathTest {
                 // always-visible chrome. Assert phone defaults instead:
                 // address bar + bottom toolbar present, menu opens via
                 // MENU key / toolbar, Back closes it, activity alive.
-                val phoneVisible = texts(scenario)
+                var hasTabs = false
+                var hasShield = false
+                scenario.onActivity { activity ->
+                    val decor = activity.window.decorView
+                    hasTabs = findByDescription(decor, "Tabs") != null
+                    hasShield = findByDescription(decor, "Shield") != null
+                }
                 assertTrue(
-                    "phone chrome visible (tabs/shield); saw $phoneVisible",
-                    phoneVisible.any { it.contains("▦") } ||
-                        phoneVisible.any { it.contains("🛡") }
+                    "phone chrome visible (tabs/shield); tabs=$hasTabs shield=$hasShield",
+                    hasTabs && hasShield
                 )
                 press(KeyEvent.KEYCODE_MENU)
                 waitForText(scenario, "Shield for example.com")
@@ -613,10 +618,14 @@ class CrashPathTest {
             } catch (e: AssertionError) {
                 lastError = e.message ?: "cursor not visible"
             }
-            val visible = texts(scenario)
-            if (visible.any { it.contains("▦") } &&
-                visible.any { it.contains("🛡") }
-            ) {
+            var hasTabs = false
+            var hasShield = false
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                hasTabs = findByDescription(decor, "Tabs") != null
+                hasShield = findByDescription(decor, "Shield") != null
+            }
+            if (hasTabs && hasShield) {
                 return
             }
             Thread.sleep(400)

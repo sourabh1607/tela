@@ -41,6 +41,10 @@ class NavigationPolicyTest {
             "https://www.youtube.com/tv#/watch/video/xyz",
             Urls.youTubeTvRedirect("https://www.youtube.com/shorts/xyz")
         )
+        assertEquals(
+            "https://www.youtube.com/tv#/watch/video/xyz",
+            Urls.youTubeTvRedirect("https://www.youtube.com/shorts/xyz/")
+        )
         // Watch without an id falls back to the TV home, not a broken URL.
         assertEquals(
             "https://www.youtube.com/tv",
