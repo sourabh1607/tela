@@ -121,9 +121,23 @@ object Urls {
         return null
     }
 
-    /** Maps a WebView subresource to the request type filter lists expect. */
-    fun requestType(url: String, isMainFrame: Boolean): String {
+    /**
+     * Maps a WebView subresource to the request type filter lists
+     * expect. Extension alone misclassifies a lot of real ad traffic
+     * (iframe documents and extensionless scripts both became
+     * "xmlhttprequest", so $subdocument/$script rules never matched);
+     * the Accept header disambiguates.
+     */
+    fun requestType(url: String, isMainFrame: Boolean, accept: String? = null): String {
         if (isMainFrame) return "document"
+        val a = accept?.lowercase() ?: ""
+        when {
+            a.contains("text/html") -> return "subdocument"
+            a.startsWith("image/") -> return "image"
+            a.contains("text/css") -> return "stylesheet"
+            a.contains("font/") || a.contains("application/font") -> return "font"
+            a.startsWith("video/") || a.startsWith("audio/") -> return "media"
+        }
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         return when {
             path.endsWith(".js") || path.endsWith(".mjs") -> "script"

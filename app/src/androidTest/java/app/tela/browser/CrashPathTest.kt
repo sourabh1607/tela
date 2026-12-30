@@ -261,6 +261,74 @@ class CrashPathTest {
         }
     }
 
+
+    /**
+     * v0.1.4 proof that was missing: ad blocking demonstrably blocks
+     * on a real Android runtime. A page requests a known ad script
+     * (doubleclick) and tries a popunder (window.open to popads);
+     * the menu must then report blocked >= 1 and popups blocked >= 1.
+     * The Kotlin fallback blocklist makes this pass even while the
+     * native engine is still warming up.
+     */
+    @Test
+    fun adBlockingAndPopupDenialActuallyWork() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("https://example.com")
+        }
+        val scenario = ActivityScenario.launch<MainActivity>(intent)
+        try {
+            waitForWebViewUrl(scenario, "example.com")
+            assertBrowsingUi(scenario)
+            scenario.onActivity { activity ->
+                val webView = findWebView(activity.window.decorView)
+                assertTrue("webview present", webView != null)
+                webView!!.evaluateJavascript(
+                    "(function(){" +
+                        "var s=document.createElement('script');" +
+                        "s.src='https://securepubads.g.doubleclick.net/tag/js/gpt.js';" +
+                        "document.head.appendChild(s);" +
+                        "var i=new Image();" +
+                        "i.src='https://pagead2.googlesyndication.com/pagead/gen_204?id=x';" +
+                        "window.open('https://c.popads.net/popunder');" +
+                        "})();",
+                    null
+                )
+            }
+            // Still on example.com: the popunder must not have navigated
+            // or opened a tab over the page.
+            Thread.sleep(3_000)
+            var url: String? = null
+            scenario.onActivity { activity ->
+                url = findWebView(activity.window.decorView)?.url
+            }
+            assertTrue(
+                "still on example.com after popunder attempt; url=$url",
+                url?.contains("example.com") == true
+            )
+            press(KeyEvent.KEYCODE_MENU)
+            waitForText(scenario, "Shield for example.com")
+            val visible = texts(scenario)
+            val blocked = visible.firstNotNullOfOrNull {
+                Regex("(\\d+) blocked").find(it)?.groupValues?.get(1)?.toInt()
+            }
+            val popups = visible.firstNotNullOfOrNull {
+                Regex("(\\d+) popups blocked").find(it)?.groupValues?.get(1)?.toInt()
+            }
+            assertTrue(
+                "menu reports blocked>=1 and popups>=1; " +
+                    "blocked=$blocked popups=$popups visible=$visible",
+                (blocked ?: 0) >= 1 && (popups ?: 0) >= 1
+            )
+            screenshot("08-adblocking-proof")
+            press(KeyEvent.KEYCODE_BACK)
+            Thread.sleep(600)
+        } finally {
+            finishActivity(scenario)
+        }
+    }
+
     private fun cursorPosition(
         scenario: ActivityScenario<MainActivity>
     ): Pair<Int, Int> {

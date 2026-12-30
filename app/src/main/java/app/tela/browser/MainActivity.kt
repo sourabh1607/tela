@@ -111,6 +111,9 @@ class MainActivity : Activity() {
     private var currentPageTitle: String = ""
 
     private val blockedOnPage = AtomicInteger(0)
+    private val popupsBlockedOnPage = AtomicInteger(0)
+    @Volatile
+    private var lastPopupToastAt = 0L
 
     @Volatile
     private var streamCandidate: StreamCandidate? = null
@@ -743,7 +746,12 @@ class MainActivity : Activity() {
     private fun updateHomeStatus() {
         clockView.text = SimpleDateFormat("EEE d MMM  ·  h:mm a", Locale.getDefault()).format(Date())
         if (store.shieldEnabled) {
-            homeShieldPill.text = "Shield on"
+            homeShieldPill.text = when (AdBlocker.state) {
+                AdBlocker.State.READY -> "Shield on · ${AdBlocker.ruleCount} rules"
+                AdBlocker.State.WARMING -> "Shield on · warming up"
+                AdBlocker.State.FAILED -> "Shield on · fallback only"
+                AdBlocker.State.NOT_STARTED -> "Shield on"
+            }
             homeShieldPill.setTextColor(GREEN)
             homeShieldPill.background = rounded(0xFF14301F.toInt(), radius = 999)
         } else {
@@ -1124,6 +1132,14 @@ class MainActivity : Activity() {
             }
         }
 
+        /** Injected JS denied a window.open / popunder (JS-bridge thread). */
+        @JavascriptInterface
+        fun onPopupBlocked(url: String) {
+            popupsBlockedOnPage.incrementAndGet()
+            blockedOnPage.incrementAndGet()
+            runOnUiThread { toastPopupBlocked(url) }
+        }
+
         /** Page entered fullscreen video (JS-bridge thread). */
         @JavascriptInterface
         fun onVideoFullscreen() {
@@ -1158,11 +1174,21 @@ class MainActivity : Activity() {
                 val source = currentPageUrl
                 sniffStream(url, source)
                 if (!shieldOnForCurrentSite()) return null
-                val type = Urls.requestType(url, request.isForMainFrame)
-                // Never block the main document itself; a site the user
-                // opened should load even if a list dislikes its domain.
+                val type = Urls.requestType(
+                    url, request.isForMainFrame,
+                    request.requestHeaders?.get("Accept")
+                )
+                // Never block the main document itself here; a site the
+                // user opened should load even if a list dislikes its
+                // domain. Page-initiated main-frame ad redirects are
+                // stopped in shouldOverrideUrlLoading instead.
                 if (type == "document") return null
-                if (AdBlocker.shouldBlock(url, source, type)) {
+                // Fallback host blocklist first: it is active from the
+                // first millisecond and if the native engine ever
+                // fails, so baseline blocking is never zero.
+                if (FallbackBlocklist.isBlockedUrl(url, source) ||
+                    AdBlocker.shouldBlock(url, source, type)
+                ) {
                     blockedOnPage.incrementAndGet()
                     WebResourceResponse(
                         "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))
@@ -1202,6 +1228,28 @@ class MainActivity : Activity() {
             if (url.startsWith("http://") || url.startsWith("https://") ||
                 url.startsWith("about:")
             ) {
+                // Popunder main-frame redirect: page-initiated navigation
+                // (typed/bookmark loads bypass this callback) to a known
+                // ad host. The remote press that triggered it was aimed
+                // at the play button, not at this.
+                if (request.isForMainFrame && shieldOnForCurrentSite() &&
+                    NavigationAdPolicy.shouldBlockNavigation(
+                        shieldOn = true,
+                        targetUrl = url,
+                        currentPageUrl = currentPageUrl,
+                        fallbackHit = FallbackBlocklist.isBlockedUrl(
+                            url, currentPageUrl
+                        ),
+                        engineHit = AdBlocker.shouldBlock(
+                            url, currentPageUrl, "document"
+                        ) || AdBlocker.shouldBlock(url, currentPageUrl, "popup")
+                    )
+                ) {
+                    popupsBlockedOnPage.incrementAndGet()
+                    blockedOnPage.incrementAndGet()
+                    toastPopupBlocked(url)
+                    return true
+                }
                 if (request.isForMainFrame && store.youtubeTv) {
                     Urls.youTubeTvRedirect(url)?.let { target ->
                         applyUserAgentFor(target)
@@ -1224,6 +1272,8 @@ class MainActivity : Activity() {
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
             currentPageUrl = url
             blockedOnPage.set(0)
+            popupsBlockedOnPage.set(0)
+            AdBlocker.retryIfFailed(this@MainActivity, store)
             streamCandidate = null
             dismissedCandidates.clear()
             autoOpenedCandidates.clear()
@@ -1232,6 +1282,9 @@ class MainActivity : Activity() {
             streamChip.visibility = View.GONE
             applyNavigationModeForPage(url)
             errorDialogShownFor = null
+            // Popup/overlay guard as early as WebView lets us inject,
+            // before most page scripts run; re-injected on finish.
+            injectAdGuard(url)
             addressView.text = url
             tabs[currentTab].url = url
             progressBar.visibility = View.VISIBLE
@@ -1246,7 +1299,16 @@ class MainActivity : Activity() {
             view.title?.let { if (it.isNotBlank()) tabs[currentTab].title = it }
             updateShieldButton()
             injectPageHelpers()
+            injectAdGuard(url)
             injectCosmeticFilters(url)
+            // Late-injected ads (SPA players, delayed banners): one
+            // delayed cosmetic + guard pass, still on this page only.
+            handler.postDelayed({
+                if (browsing && currentPageUrl == url) {
+                    injectAdGuard(url)
+                    injectCosmeticFilters(url)
+                }
+            }, 3_000)
         }
 
         override fun onReceivedError(
@@ -1350,7 +1412,12 @@ class MainActivity : Activity() {
             isUserGesture: Boolean,
             resultMsg: android.os.Message
         ): Boolean {
-            if (!isUserGesture) return false // popunder: denied
+            if (!isUserGesture) {
+                // No-gesture window: popunder, denied outright.
+                popupsBlockedOnPage.incrementAndGet()
+                blockedOnPage.incrementAndGet()
+                return false
+            }
             val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
             val temp = WebView(this@MainActivity)
             temp.webViewClient = object : WebViewClient() {
@@ -1358,7 +1425,23 @@ class MainActivity : Activity() {
                     tempView: WebView,
                     request: WebResourceRequest
                 ): Boolean {
-                    openInNewTab(request.url.toString())
+                    val target = request.url.toString()
+                    // A user-gesture popup is still usually a popunder
+                    // on streaming sites: the click was aimed at the
+                    // play button. Only same-site windows may open;
+                    // cross-site link clicks are converted to same-tab
+                    // navigation by the injected guard, so a link the
+                    // user actually tapped is never lost.
+                    if (NavigationAdPolicy.shouldAllowPopup(
+                            shieldOnForCurrentSite(), target, currentPageUrl
+                        )
+                    ) {
+                        openInNewTab(target)
+                    } else {
+                        popupsBlockedOnPage.incrementAndGet()
+                        blockedOnPage.incrementAndGet()
+                        toastPopupBlocked(target)
+                    }
                     temp.destroy()
                     return true
                 }
@@ -1463,6 +1546,174 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Throttled "popup blocked" feedback; silent blocking looks broken. */
+    private fun toastPopupBlocked(url: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPopupToastAt < 4_000) return
+        lastPopupToastAt = now
+        val host = Urls.hostOf(url)
+        Toast.makeText(
+            this,
+            if (host.isBlank()) "Popup blocked by shield"
+            else "Popup blocked: $host",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /**
+     * Injected ad guard, run at page start and finish:
+     *  - window.open denied (dummy window returned so scripts don't
+     *    crash); same-site opens navigate the current tab instead.
+     *  - target=_blank link clicks the user actually made become
+     *    same-tab navigation (unless the target is an ad host).
+     *  - transparent full-viewport click-catcher overlays and ad
+     *    iframes are neutralised on a short interval, so the cursor
+     *    click reaches the real play button.
+     *  - YouTube: skip-button auto-click, mute + fast-forward
+     *    unskippable instream ads, hide ad overlays. Best-effort
+     *    mitigation — instream ads are first-party and no list can
+     *    block them at the network layer.
+     * Everything is guarded; a guard bug must never break the page.
+     */
+    private fun injectAdGuard(url: String) {
+        if (!shieldOnForCurrentSite()) return
+        val host = Urls.hostOf(url)
+        val isYouTube = host.endsWith("youtube.com") ||
+            host.endsWith("youtube-nocookie.com")
+        val script = """
+            (function(){
+              try{
+                if(window.__telaGuard) return; window.__telaGuard=1;
+                var dummy={closed:false,focus:function(){},close:function(){},
+                  blur:function(){},postMessage:function(){},
+                  location:{href:'',replace:function(){},assign:function(){}},
+                  document:{write:function(){},close:function(){}}};
+                var realOpen=window.open;
+                window.open=function(u){
+                  try{
+                    var target=u?new URL(u,location.href):null;
+                    if(target && target.hostname===location.hostname){
+                      location.href=target.href; return dummy;
+                    }
+                    try{ window.__tela.onPopupBlocked(target?target.href:''); }catch(e){}
+                  }catch(e){}
+                  return dummy;
+                };
+                document.addEventListener('click',function(ev){
+                  try{
+                    if(!ev.isTrusted) return;
+                    var a=ev.target && ev.target.closest ?
+                      ev.target.closest('a[target="_blank"],a[target="_new"]') : null;
+                    if(!a || !a.href) return;
+                    ev.preventDefault(); ev.stopPropagation();
+                    var target=new URL(a.href,location.href);
+                    var r=a.getBoundingClientRect();
+                    if(r.width>window.innerWidth*0.85 &&
+                       r.height>window.innerHeight*0.85){
+                      // Full-viewport anchor = click-catcher, not a link
+                      // the user meant to tap. Kill it, stay on page.
+                      a.style.pointerEvents='none';
+                      try{ window.__tela.onPopupBlocked(target.href); }catch(e){}
+                      return;
+                    }
+                    // A link the user actually tapped: same-tab. If the
+                    // target is an ad host, native navigation policy
+                    // blocks it there.
+                    location.href=target.href;
+                  }catch(e){}
+                },true);
+                function neutraliseOverlays(){
+                  try{
+                    var vw=window.innerWidth, vh=window.innerHeight;
+                    if(!vw||!vh) return;
+                    var els=document.querySelectorAll('div,iframe,ins,a,section');
+                    for(var i=0;i<els.length && i<3000;i++){
+                      var el=els[i];
+                      try{
+                        var r=el.getBoundingClientRect();
+                        if(r.width<vw*0.85 || r.height<vh*0.85) continue;
+                        var cs=getComputedStyle(el);
+                        if(cs.position!=='fixed' && cs.position!=='absolute') continue;
+                        var z=parseInt(cs.zIndex,10);
+                        if(isNaN(z) || z<100) continue;
+                        var bg=cs.backgroundColor||'';
+                        var transparent=bg==='transparent' ||
+                          bg==='rgba(0, 0, 0, 0)' || parseFloat(cs.opacity)<0.05;
+                        var text=(el.innerText||'').trim();
+                        var hasVideo=el.querySelector && el.querySelector('video');
+                        if(hasVideo) continue;
+                        if(el.tagName==='IFRAME'){
+                          var src=el.src||'';
+                          if(transparent || text.length===0){
+                            el.style.pointerEvents='none';
+                            el.style.display='none';
+                          }
+                          continue;
+                        }
+                        if(transparent && text.length<40){
+                          el.style.pointerEvents='none';
+                        }
+                      }catch(e){}
+                    }
+                  }catch(e){}
+                }
+                neutraliseOverlays();
+                setInterval(neutraliseOverlays,700);
+                try{
+                  new MutationObserver(function(){ neutraliseOverlays(); })
+                    .observe(document.documentElement,{childList:true,subtree:true});
+                }catch(e){}
+              }catch(e){}
+            })();
+        """.trimIndent()
+        val youTubeScript = if (!isYouTube) "" else """
+            (function(){
+              try{
+                if(window.__telaYt) return; window.__telaYt=1;
+                var mutedByUs=false, rateByUs=false;
+                var css='.ytp-ad-overlay-container,.ytp-ad-text-overlay,'+
+                  '#masthead-ad,ytd-ad-slot-renderer,ytd-promoted-sparkles-web-renderer,'+
+                  'ytd-display-ad-renderer,#player-ads,.ytp-ad-image-overlay,'+
+                  'tp-yt-paper-dialog.ytd-popup-container{display:none !important;}';
+                var st=document.createElement('style'); st.textContent=css;
+                (document.head||document.documentElement).appendChild(st);
+                function tick(){
+                  try{
+                    var skip=document.querySelector(
+                      '.ytp-skip-ad-button,.ytp-ad-skip-button,'+
+                      '.ytp-ad-skip-button-modern,button.ytp-ad-skip-button-slot,'+
+                      '[class*="skip-ad"],[id*="skip-button"]');
+                    if(skip){ skip.click(); return; }
+                    var player=document.querySelector(
+                      '#movie_player,.html5-video-player,ytlr-player,div[class*="player"]');
+                    var adShowing=!!document.querySelector(
+                      '.ad-showing,.ytp-ad-player-overlay,.ytp-ad-module,'+
+                      '[class*="ad-showing"],[class*="AdOverlay"]');
+                    var v=document.querySelector('video');
+                    if(adShowing && v){
+                      if(!v.muted){ v.muted=true; mutedByUs=true; }
+                      if(v.playbackRate<8){ v.playbackRate=16; rateByUs=true; }
+                      if(isFinite(v.duration) && v.duration>0 &&
+                         v.currentTime<v.duration-0.5){
+                        try{ v.currentTime=v.duration-0.1; }catch(e){}
+                      }
+                    }else if(v){
+                      if(mutedByUs){ v.muted=false; mutedByUs=false; }
+                      if(rateByUs){ v.playbackRate=1; rateByUs=false; }
+                    }
+                  }catch(e){}
+                }
+                tick(); setInterval(tick,500);
+              }catch(e){}
+            })();
+        """.trimIndent()
+        try {
+            webView.evaluateJavascript(script + youTubeScript, null)
+        } catch (e: Throwable) {
+            // Best-effort; never break page load for the guard.
+        }
+    }
+
     // ---- Cosmetic filtering ------------------------------------------------------
 
     private fun injectCosmeticFilters(url: String) {
@@ -1496,7 +1747,7 @@ class MainActivity : Activity() {
                   }
                 }catch(e){}
               }
-              scan(); setTimeout(scan,1500);
+              scan(); setTimeout(scan,1500); setTimeout(scan,4000);
             })();
         """.trimIndent()
         val script = """
@@ -1746,6 +1997,7 @@ class MainActivity : Activity() {
     // ---- Menu + settings -------------------------------------------------------------
 
     private fun showBrowserMenu() {
+        AdBlocker.retryIfFailed(this, store)
         if (!browsing) {
             showSettings()
             return
@@ -1793,7 +2045,9 @@ class MainActivity : Activity() {
 
         showPanel(
             webView.title ?: site,
-            "$site · ${blockedOnPage.get()} blocked on this page",
+            "$site · ${blockedOnPage.get()} blocked · " +
+                "${popupsBlockedOnPage.get()} popups blocked · " +
+                AdBlocker.stateLabel(),
             items
         )
     }
@@ -1880,11 +2134,11 @@ class MainActivity : Activity() {
                 }
             },
             PanelItem("Clear browsing data") { confirmClearData() },
-            PanelItem("About Tela", "0.1.3") { showAbout() }
+            PanelItem("About Tela", "0.1.4") { showAbout() }
         )
         showPanel(
             "Settings",
-            "${store.filterRuleCount} filter rules · $updated",
+            "${AdBlocker.stateLabel()} · lists: $updated",
             items
         )
     }
@@ -1915,12 +2169,17 @@ class MainActivity : Activity() {
 
     private fun showAbout() {
         AlertDialog.Builder(this)
-            .setTitle("Tela 0.1.3")
+            .setTitle("Tela 0.1.4")
             .setMessage(
                 "A minimal browser for Android TV. No accounts, no telemetry, no ads.\n\n" +
                     "Ad blocking: Brave's adblock-rust engine (MPL-2.0) with EasyList, " +
                     "EasyPrivacy, uBlock filters, Peter Lowe's list and the cookie-banner " +
-                    "list. Engine: ${AdBlocker.engineVersion}.\n\n" +
+                    "list. Engine: ${AdBlocker.engineVersion} — " +
+                    "${AdBlocker.stateLabel()}.\n" +
+                    "Self-test: ${AdBlocker.selfTest}.\n" +
+                    "Fallback blocklist: ${FallbackBlocklist.size} hosts " +
+                    "(${FallbackBlocklist.derivedSize} derived from lists), " +
+                    "active even while the engine warms up.\n\n" +
                     "Video: Media3 ExoPlayer (Apache-2.0) with hardware decoding." +
                     (lastCrashSummary()?.let { "\n\nLast crash: $it" } ?: "")
             )

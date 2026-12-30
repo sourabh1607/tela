@@ -58,29 +58,98 @@ object AdBlocker {
     var engineVersion: String = "unavailable"
         private set
 
+    /** Human-readable engine state for menu/settings/About. Never
+     *  silent: if the engine is not blocking, the UI says why and the
+     *  Kotlin fallback blocklist covers the gap. */
+    enum class State { NOT_STARTED, WARMING, READY, FAILED }
+
+    @Volatile
+    var state: State = State.NOT_STARTED
+        private set
+
+    @Volatile
+    var failureReason: String? = null
+        private set
+
+    @Volatile
+    var ruleCount: Int = 0
+        private set
+
+    /** Result of the built-in self-test, run after every engine load:
+     *  a known ad URL must block and a known good URL must pass. */
+    @Volatile
+    var selfTest: String = "not run yet"
+        private set
+
+    fun stateLabel(): String = when (state) {
+        State.READY -> "engine ready · $ruleCount rules"
+        State.WARMING -> "engine warming up · fallback blocking on"
+        State.FAILED -> "engine FAILED (${failureReason ?: "unknown"}) · fallback blocking on"
+        State.NOT_STARTED -> "engine not started · fallback blocking on"
+    }
+
     /**
      * Starts engine warm-up on a background thread so the homepage renders
      * immediately. First launch parses the bundled seed lists and caches the
      * compiled engine; later launches deserialize the cache in milliseconds.
      */
     fun init(context: Context, store: Store) {
+        if (ready) return
         if (!NativeAdblock.available) {
-            Log.w(TAG, "Native adblock library failed to load; shield unavailable")
+            state = State.FAILED
+            failureReason = "native library: ${NativeAdblock.loadError}"
+            selfTest = "FAIL — native library did not load"
+            Log.w(TAG, "Native adblock library failed to load: ${NativeAdblock.loadError}")
             return
         }
         if (!loading.compareAndSet(false, true)) return
+        state = State.WARMING
         val appContext = context.applicationContext
         executor.execute {
             try {
                 engineVersion = NativeAdblock.nativeVersion() ?: "adblock-rust"
                 loadEngine(appContext, store)
+                if (ready) {
+                    state = State.READY
+                    failureReason = null
+                    runSelfTest()
+                } else {
+                    state = State.FAILED
+                    failureReason = failureReason ?: "engine compile returned no handle"
+                    selfTest = "FAIL — engine did not start"
+                }
                 maybeUpdateLists(appContext, store)
             } catch (e: Throwable) {
                 Log.e(TAG, "Adblock init failed", e)
+                state = State.FAILED
+                failureReason = "${e.javaClass.simpleName}: ${e.message}"
+                selfTest = "FAIL — ${failureReason}"
             } finally {
                 loading.set(false)
             }
         }
+    }
+
+    /** Retry after a failure (menu/settings open, next page load). */
+    fun retryIfFailed(context: Context, store: Store) {
+        if (state == State.FAILED || state == State.NOT_STARTED) init(context, store)
+    }
+
+    private fun runSelfTest() {
+        val adBlocked = shouldBlock(
+            "https://securepubads.g.doubleclick.net/tag/js/gpt.js",
+            "https://example.com/", "script"
+        )
+        val goodAllowed = !shouldBlock(
+            "https://example.com/movie.m3u8",
+            "https://example.com/", "xmlhttprequest"
+        )
+        selfTest = if (adBlocked && goodAllowed) {
+            "PASS — doubleclick blocked, normal request allowed"
+        } else {
+            "FAIL — adBlocked=$adBlocked goodAllowed=$goodAllowed"
+        }
+        Log.i(TAG, "Adblock self-test: $selfTest")
     }
 
     fun shouldBlock(url: String, sourceUrl: String, requestType: String): Boolean {
@@ -142,7 +211,12 @@ object AdBlocker {
                 Log.e(TAG, "Filter update failed", e)
                 false
             }
-            if (ok) store.lastFilterUpdate = System.currentTimeMillis()
+            if (ok) {
+                store.lastFilterUpdate = System.currentTimeMillis()
+                state = State.READY
+                failureReason = null
+                runSelfTest()
+            }
             onDone(ok)
         }
     }
@@ -191,6 +265,10 @@ object AdBlocker {
             val trimmed = line.trim()
             trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")
         }
+        ruleCount = store.filterRuleCount
+        // Baseline blocking must never be zero: feed the fallback
+        // host blocklist from the same lists the engine uses.
+        FallbackBlocklist.addDerived(FallbackBlocklist.extractHosts(rules))
 
         val cache = cacheFile(context)
         val cachedHash = try {
@@ -216,6 +294,8 @@ object AdBlocker {
             val trimmed = line.trim()
             trimmed.isNotEmpty() && !trimmed.startsWith("!") && !trimmed.startsWith("[")
         }
+        ruleCount = store.filterRuleCount
+        FallbackBlocklist.addDerived(FallbackBlocklist.extractHosts(rules))
         return rebuildFromRules(context, rules, sha256(rules))
     }
 

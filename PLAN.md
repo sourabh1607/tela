@@ -442,3 +442,40 @@ remote; volume/Home/power/hotkeys are never hijacked.
   dontobfuscate/keep rules unchanged. aapt/apksigner/dex
   spot-checks pass (Lambda, Lifecycle$State, MainActivity,
   AutoPlayerPolicy, bridge methods, CrashPathTest + new test).
+
+
+### v0.1.4 (30 Dec 2026) — ad-blocking overhaul
+
+Sourabh installed v0.1.3 and reported "Ad blocker is not working on
+7movies.mn or youtube or anything", clarified: on 7movies it is
+POP-UPS. Diagnosis (evidence): engine+lists verified in vitro against
+the real bundled lists (doubleclick/googlesyndication/popads/exoclick/
+realsrv all block; compile ~95 ms on host); .so present per ABI, 8 JNI
+symbols, libc/libdl only, arm64 16 KB-aligned. What actually failed
+around the engine: (1) onCreateWindow opened user-gesture popunders as
+new tabs — the click aimed at the play button counted as gesture;
+(2) shouldOverrideUrlLoading allowed every http main-frame navigation,
+so click-catcher redirects to ad domains sailed through, and the
+document itself was never checked; (3) YouTube instream ads are
+first-party (googlevideo) — lists cannot block them; (4) cosmetic
+filtering ran once at page finish, missing late/SPA ads, and uBO
+scriptlet resources were never loaded (injected_script empty);
+(5) request typing by extension misclassified iframe documents and
+extensionless scripts as xmlhttprequest; (6) engine init failure was
+silent fail-open with only a Log line, and the warm-up window had zero
+blocking. Fixes: same-site-only popups + window.open guard injected at
+page start/finish + full-viewport transparent click-catcher
+neutralisation; page-initiated main-frame navigation to ad hosts
+blocked (typed/bookmark loads bypass the callback, unaffected);
+FallbackBlocklist (curated popunder/ad/tracker hosts + hosts derived
+from plain ||host^ rules, third-party only) checked before the engine
+in shouldInterceptRequest; AdBlocker state machine (warming/ready/
+failed+reason) with self-test, retry, and UI surfacing in homepage
+pill, menu subtitle, Settings and About; Accept-header request typing;
+cosmetic re-run at +3 s and generic scans at 0/1.5/4 s; YouTube JS
+mitigation (skip auto-click, mute+16x unskippable, overlay hiding) —
+mitigation, not removal. Tests: +11 JVM unit tests (fallback matcher,
+navigation/popup policy, request typing); instrumentation +1
+(adBlockingAndPopupDenialActuallyWork: doubleclick script + popads
+window.open on example.com, menu must report blocked>=1 and
+popups>=1, still on example.com). Parent runs Test Lab before install.

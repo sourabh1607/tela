@@ -46,7 +46,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.1.3-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.1.4-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.
@@ -69,8 +69,10 @@ channel +/− and FF/RW also page-scroll outside the player.
 
 - **YouTube/Twitch ads:** many are served first-party from the same domains
   as the video, so no list-based blocker (Brave included) removes 100% of
-  them in a browser. Everything else — banners, popunders, trackers,
-  cookie walls — is blocked.
+  them in a browser. Tela mitigates in-page: auto-clicks Skip, mutes and
+  fast-forwards unskippable instream ads, hides ad overlays. That is
+  mitigation, not guaranteed removal. Banners, popunders, trackers and
+  cookie walls are blocked at the network layer.
 - **Netflix/Prime/Hotstar web:** DRM is enabled in the WebView, but those
   services usually cap or block browser playback. Use their native TV apps.
 - **Scriptlets/redirect stubs:** filter rules that need uBlock Origin's
@@ -82,6 +84,21 @@ channel +/− and FF/RW also page-scroll outside the player.
   instead of buffering, but it can't give a random site Netflix's CDN.
 
 ## Changelog
+
+- **0.1.4** — Ad-blocking overhaul after on-TV report that ads showed
+  everywhere (pop-ups on streaming sites). Diagnosis: engine+lists were
+  fine; popunders opened as tabs, main-frame ad redirects were allowed,
+  cosmetic filtering ran once, and engine failure would have been
+  silent. Now: popups/popunders denied (same-site windows only,
+  window.open guard injected at page start, full-viewport click-catcher
+  overlays neutralised so the click reaches the real play button),
+  page-initiated redirects to ad hosts blocked, Kotlin fallback host
+  blocklist (curated popunder/ad networks + ~21k hosts derived from the
+  bundled lists) active from the first millisecond and if the native
+  engine fails, visible engine state + self-test in menu/Settings/About
+  (never silent fail-open), Accept-aware request typing, cosmetic
+  re-runs for late ads, YouTube skip/mute/fast-forward mitigation.
+  New instrumentation test proves blocking + popup denial on-device.
 
 - **0.1.3** — Cursor navigation is now the browsing default (continuous
   hold-to-accelerate pointer, edge auto-scroll, hover events); D-pad Up

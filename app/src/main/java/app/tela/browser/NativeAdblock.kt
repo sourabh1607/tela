@@ -7,10 +7,16 @@ package app.tela.browser
  */
 object NativeAdblock {
 
+    /** Why the native library failed to load, if it did. Shown in
+     *  Settings -> About: a dead engine must never be silent. */
+    var loadError: String? = null
+        private set
+
     val available: Boolean = try {
         System.loadLibrary("tela_adblock")
         true
     } catch (e: Throwable) {
+        loadError = "${e.javaClass.simpleName}: ${e.message}"
         false
     }
 
