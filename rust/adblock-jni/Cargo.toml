@@ -1,0 +1,21 @@
+[package]
+name = "adblock-jni"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "Thin JNI bridge from Tela (Android TV browser) to Brave's adblock-rust engine"
+
+[lib]
+name = "tela_adblock"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+adblock = { version = "0.14", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "single-thread"] }
+jni = "0.21"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

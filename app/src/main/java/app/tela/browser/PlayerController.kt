@@ -1,0 +1,483 @@
+package app.tela.browser
+
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Color
+import android.media.MediaCodecList
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.ui.PlayerView
+import java.io.File
+
+data class StreamCandidate(
+    val url: String,
+    val kind: Urls.StreamKind,
+    val pageUrl: String,
+    val title: String
+)
+
+/**
+ * Native fullscreen player for streams sniffed from web pages.
+ *
+ * This is the anti-buffering core: ExoPlayer fetches segments natively (no
+ * JavaScript player), the TV's hardware decoder does the work, the buffer is
+ * big and tuned, and track selection prefers hardware-decoded codecs.
+ */
+@UnstableApi
+class PlayerController(
+    private val context: Context,
+    private val container: FrameLayout,
+    private val store: Store,
+    private val onExit: () -> Unit
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var cache: SimpleCache? = null
+    private var current: StreamCandidate? = null
+
+    private val playerView = PlayerView(context).apply {
+        useController = false
+        setShutterBackgroundColor(Color.BLACK)
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.MATCH_PARENT
+        )
+    }
+
+    private val titleView = TextView(context).apply {
+        setTextColor(Color.WHITE)
+        textSize = 20f
+        setPadding(48, 32, 48, 8)
+    }
+    private val seekBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+        max = 1000
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, 10
+        ).apply { setMargins(48, 8, 48, 8) }
+    }
+    private val timeView = TextView(context).apply {
+        setTextColor(0xFFC7D0D9.toInt())
+        textSize = 15f
+        setPadding(48, 4, 48, 4)
+    }
+    private val hintView = TextView(context).apply {
+        setTextColor(0xFF8A97A5.toInt())
+        textSize = 13f
+        text = "OK play/pause   ◀ ▶ seek 10s   ▲ quality / audio / subtitles   Back exit"
+        setPadding(48, 4, 48, 28)
+    }
+    private val diagnosticsView = TextView(context).apply {
+        setTextColor(0xFF7EE2A0.toInt())
+        textSize = 13f
+        setPadding(48, 24, 48, 8)
+        visibility = View.GONE
+    }
+    private val overlay = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(0xB3000000.toInt())
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        )
+        addView(titleView)
+        addView(seekBar)
+        addView(timeView)
+        addView(hintView)
+    }
+
+    private val tick = object : Runnable {
+        override fun run() {
+            updateOverlay()
+            handler.postDelayed(this, 500)
+        }
+    }
+    private val hideOverlay = Runnable { overlay.visibility = View.GONE }
+
+    val isActive: Boolean get() = player != null
+
+    init {
+        container.addView(playerView)
+        container.addView(
+            diagnosticsView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            )
+        )
+        container.addView(overlay)
+        container.visibility = View.GONE
+    }
+
+    fun play(candidate: StreamCandidate, userAgent: String, cookie: String?) {
+        stop(savePosition = false)
+        current = candidate
+        container.visibility = View.VISIBLE
+        overlay.visibility = View.VISIBLE
+        titleView.text = candidate.title.ifBlank { Urls.hostOf(candidate.url) }
+        diagnosticsView.visibility = if (store.diagnostics) View.VISIBLE else View.GONE
+
+        val exoPlayer = buildPlayer(userAgent, cookie, candidate)
+        player = exoPlayer
+        playerView.player = exoPlayer
+        exoPlayer.addListener(object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                Toast.makeText(
+                    context,
+                    "Player error: ${error.errorCodeName}. The web player may still work.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_ENDED) exit()
+            }
+        })
+        exoPlayer.setMediaItem(MediaItem.fromUri(candidate.url))
+        val resume = store.resumePosition(candidate.url)
+        if (resume > 0) exoPlayer.seekTo(resume)
+        exoPlayer.prepare()
+        exoPlayer.playWhenReady = true
+        handler.removeCallbacks(tick)
+        handler.post(tick)
+        scheduleHideOverlay()
+    }
+
+    fun exit() {
+        stop(savePosition = true)
+        container.visibility = View.GONE
+        onExit()
+    }
+
+    fun release() {
+        stop(savePosition = true)
+        try {
+            cache?.release()
+        } catch (e: Exception) {
+            // Cache release is best-effort on shutdown.
+        }
+        cache = null
+    }
+
+    private fun stop(savePosition: Boolean) {
+        handler.removeCallbacks(tick)
+        handler.removeCallbacks(hideOverlay)
+        val exoPlayer = player ?: return
+        val candidate = current
+        if (savePosition && candidate != null && exoPlayer.duration > 0) {
+            val position = exoPlayer.currentPosition
+            // Near the end counts as finished; restart next time.
+            val toSave = if (position > exoPlayer.duration - 30_000) 0 else position
+            store.saveResumePosition(candidate.url, toSave)
+        }
+        playerView.player = null
+        exoPlayer.release()
+        player = null
+        current = null
+    }
+
+    private fun buildPlayer(
+        userAgent: String,
+        cookie: String?,
+        candidate: StreamCandidate
+    ): ExoPlayer {
+        // Big VOD buffer: start after ~2.5s, keep ~30-75s ahead, resume after
+        // a rebuffer only once ~5s is refilled. Capped by bytes for RAM.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(30_000, 75_000, 2_500, 5_000)
+            .setBackBuffer(10_000, true)
+            .setTargetBufferBytes(64 * 1024 * 1024)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+
+        val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory())
+        val cap = store.qualityCap
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .setMaxVideoSize(
+                if (cap > 0) cap * 16 / 9 else Int.MAX_VALUE,
+                if (cap > 0) cap else Int.MAX_VALUE
+            )
+            .setPreferredVideoMimeTypes(*preferredVideoMimeTypes())
+            .setTunnelingEnabled(true)
+            .build()
+
+        val headers = mutableMapOf<String, String>()
+        if (candidate.pageUrl.isNotBlank()) headers["Referer"] = candidate.pageUrl
+        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(userAgent)
+            .setDefaultRequestProperties(headers)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+
+        // Bounded segment cache: seeks back and replays don't re-download.
+        val cacheDataSource = CacheDataSource.Factory()
+            .setCache(obtainCache())
+            .setUpstreamDataSourceFactory(httpFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(6_000_000)
+            .build()
+
+        return ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(cacheDataSource))
+            .build()
+    }
+
+    private fun obtainCache(): SimpleCache {
+        cache?.let { return it }
+        val dir = File(context.cacheDir, "video-cache")
+        val created = SimpleCache(
+            dir,
+            LeastRecentlyUsedCacheEvictor(192L * 1024 * 1024),
+            StandaloneDatabaseProvider(context)
+        )
+        cache = created
+        return created
+    }
+
+    /**
+     * Hardware-decoded codecs first. A 1080p H.264 stream the TV decodes in
+     * hardware plays smoother than a lower-bitrate VP9/AV1 stream it would
+     * have to software-decode — the classic random-TV-browser trap.
+     */
+    private fun preferredVideoMimeTypes(): Array<String> {
+        val candidates = listOf(
+            MimeTypes.VIDEO_H264,
+            MimeTypes.VIDEO_H265,
+            MimeTypes.VIDEO_VP9,
+            MimeTypes.VIDEO_AV1
+        )
+        val hardware = mutableSetOf<String>()
+        try {
+            for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (info.isEncoder) continue
+                val isHardware = if (Build.VERSION.SDK_INT >= 29) {
+                    info.isHardwareAccelerated
+                } else {
+                    !info.name.startsWith("OMX.google") && !info.name.startsWith("c2.android")
+                }
+                if (!isHardware) continue
+                for (type in info.supportedTypes) {
+                    if (type !in candidates) continue
+                    try {
+                        val caps = info.getCapabilitiesForType(type).videoCapabilities
+                        if (caps != null && caps.isSizeSupported(1920, 1080)) {
+                            hardware.add(type)
+                        }
+                    } catch (e: Exception) {
+                        // Unsupported profile; ignore this codec.
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            // Probing is an optimisation; defaults still work.
+        }
+        val ordered = candidates.filter { it in hardware } +
+            candidates.filter { it !in hardware }
+        return ordered.toTypedArray()
+    }
+
+    // ---- Remote -------------------------------------------------------------
+
+    /** Returns true when the key was handled by the player. */
+    fun handleKey(event: KeyEvent): Boolean {
+        val exoPlayer = player ?: return false
+        if (event.action != KeyEvent.ACTION_DOWN) return true
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> exit()
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                showOverlay()
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY -> exoPlayer.play()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> exoPlayer.pause()
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                val step = 10_000L + event.repeatCount * 5_000L
+                exoPlayer.seekTo((exoPlayer.currentPosition - step).coerceAtLeast(0))
+                showOverlay()
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                val step = 10_000L + event.repeatCount * 5_000L
+                val target = exoPlayer.currentPosition + step
+                exoPlayer.seekTo(
+                    if (exoPlayer.duration > 0) minOf(target, exoPlayer.duration) else target
+                )
+                showOverlay()
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> showTrackDialog()
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                if (overlay.visibility == View.VISIBLE) {
+                    overlay.visibility = View.GONE
+                } else {
+                    showOverlay()
+                }
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun showOverlay() {
+        overlay.visibility = View.VISIBLE
+        updateOverlay()
+        scheduleHideOverlay()
+    }
+
+    private fun scheduleHideOverlay() {
+        handler.removeCallbacks(hideOverlay)
+        handler.postDelayed(hideOverlay, 4_000)
+    }
+
+    private fun updateOverlay() {
+        val exoPlayer = player ?: return
+        val position = exoPlayer.currentPosition
+        val duration = exoPlayer.duration
+        if (duration > 0) {
+            seekBar.progress = (position * 1000 / duration).toInt()
+            timeView.text = "${formatTime(position)} / ${formatTime(duration)}" +
+                if (exoPlayer.playbackState == Player.STATE_BUFFERING) "   buffering…" else ""
+        } else {
+            seekBar.progress = 0
+            timeView.text = formatTime(position) + "   live"
+        }
+        if (store.diagnostics) {
+            val format = exoPlayer.videoFormat
+            val buffered = (exoPlayer.bufferedPosition - position) / 1000
+            diagnosticsView.text = buildString {
+                append("buffer ${buffered}s")
+                if (format != null) {
+                    append("  ${format.width}x${format.height}")
+                    append("  ${format.sampleMimeType ?: ""}")
+                    if (format.bitrate > 0) append("  ${format.bitrate / 1000} kbps")
+                    if (format.frameRate > 0) append("  ${format.frameRate} fps")
+                }
+                append("  state ${exoPlayer.playbackState}")
+            }
+        }
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSeconds = ms / 1000
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            "%d:%02d:%02d".format(hours, minutes, seconds)
+        } else {
+            "%d:%02d".format(minutes, seconds)
+        }
+    }
+
+    // ---- Quality / audio / subtitle selection --------------------------------
+
+    private data class TrackChoice(
+        val label: String,
+        val type: Int,
+        val group: Tracks.Group?,
+        val trackIndex: Int
+    )
+
+    private fun showTrackDialog() {
+        val exoPlayer = player ?: return
+        val choices = mutableListOf<TrackChoice>()
+        choices.add(TrackChoice("Quality: Auto (adaptive)", C.TRACK_TYPE_VIDEO, null, -1))
+        for (group in exoPlayer.currentTracks.groups) {
+            val type = group.type
+            if (type != C.TRACK_TYPE_VIDEO && type != C.TRACK_TYPE_AUDIO &&
+                type != C.TRACK_TYPE_TEXT
+            ) continue
+            for (i in 0 until group.length) {
+                if (!group.isTrackSupported(i)) continue
+                val format = group.getTrackFormat(i)
+                val label = when (type) {
+                    C.TRACK_TYPE_VIDEO -> {
+                        val bitrate = if (format.bitrate > 0) {
+                            " • ${format.bitrate / 1_000_000.0} Mbps"
+                        } else ""
+                        "Quality: ${format.width}x${format.height}$bitrate" +
+                            " • ${codecName(format.sampleMimeType)}" +
+                            if (group.isTrackSelected(i)) "  ✓" else ""
+                    }
+                    C.TRACK_TYPE_AUDIO ->
+                        "Audio: ${format.language ?: format.label ?: "track ${i + 1}"}" +
+                            if (group.isTrackSelected(i)) "  ✓" else ""
+                    else ->
+                        "Subtitles: ${format.language ?: format.label ?: "track ${i + 1}"}" +
+                            if (group.isTrackSelected(i)) "  ✓" else ""
+                }
+                choices.add(TrackChoice(label, type, group, i))
+            }
+        }
+        choices.add(TrackChoice("Subtitles: Off", C.TRACK_TYPE_TEXT, null, -2))
+
+        AlertDialog.Builder(context)
+            .setTitle("Playback")
+            .setItems(choices.map { it.label }.toTypedArray()) { _, which ->
+                applyChoice(choices[which])
+            }
+            .show()
+        showOverlay()
+    }
+
+    private fun applyChoice(choice: TrackChoice) {
+        val exoPlayer = player ?: return
+        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        when {
+            choice.group == null && choice.trackIndex == -1 ->
+                builder.clearOverridesOfType(choice.type)
+            choice.group == null && choice.trackIndex == -2 ->
+                builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            choice.group != null -> {
+                builder.setTrackTypeDisabled(choice.type, false)
+                builder.setOverrideForType(
+                    TrackSelectionOverride(choice.group.mediaTrackGroup, choice.trackIndex)
+                )
+            }
+        }
+        exoPlayer.trackSelectionParameters = builder.build()
+    }
+
+    private fun codecName(mime: String?): String = when (mime) {
+        MimeTypes.VIDEO_H264 -> "H.264"
+        MimeTypes.VIDEO_H265 -> "HEVC"
+        MimeTypes.VIDEO_VP9 -> "VP9"
+        MimeTypes.VIDEO_AV1 -> "AV1"
+        else -> mime ?: ""
+    }
+}
