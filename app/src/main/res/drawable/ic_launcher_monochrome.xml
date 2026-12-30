@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Monochrome: globe outline + needle silhouette. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M27,29 h54 a5,5 0 0 1 5,5 v4 a5,5 0 0 1 -5,5 h-54 a5,5 0 0 1 -5,-5 v-4 a5,5 0 0 1 5,-5 Z" />
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M44,49 L44,81 a3,3 0 0 0 4.6,2.6 L74,67.6 a3.4,3.4 0 0 0 0,-5.2 L48.6,46.4 A3,3 0 0 0 44,49 Z" />
+    <path android:pathData="M13.0,54.0 a41.0,41.0 0 1,0 82.0,0 a41.0,41.0 0 1,0 -82.0,0 Z" android:strokeColor="#FFFFFF" android:strokeWidth="3"/>
+    <path android:pathData="M35.5,54.0 a18.4,41.0 0 1,0 36.9,0 a18.4,41.0 0 1,0 -36.9,0 Z" android:strokeColor="#FFFFFF" android:strokeWidth="2"/>
+    <path android:pathData="M13.0,54.0 a41.0,12.3 0 1,0 82.0,0 a41.0,12.3 0 1,0 -82.0,0 Z" android:strokeColor="#FFFFFF" android:strokeWidth="2"/>
+    <path android:pathData="M38.1,69.9 L50.4,50.4 L57.6,57.6 Z" android:fillColor="#FFFFFF"/>
+    <path android:pathData="M75.5,32.5 L58.2,58.2 L49.8,49.8 Z" android:fillColor="#FFFFFF"/>
 </vector>

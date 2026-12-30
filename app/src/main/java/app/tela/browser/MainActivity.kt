@@ -19,9 +19,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -63,7 +65,7 @@ import java.util.Locale
  * Tela — a minimal, remote-first Android TV browser.
  *
  * One Activity, plain Views. Homepage (search + bookmarks), WebView browsing
- * with Brave's adblock engine on by default, cursor mode as an escape hatch,
+ * with Brave's adblock engine on by default, cursor navigation by default,
  * and native ExoPlayer handoff for sniffed streams.
  */
 @OptIn(UnstableApi::class)
@@ -82,6 +84,7 @@ class MainActivity : Activity() {
     private lateinit var tabsButton: Button
     private lateinit var progressBar: ProgressBar
     private lateinit var streamChip: Button
+    private lateinit var hintChip: TextView
     private lateinit var cursorView: CursorView
     private lateinit var bookmarksGrid: GridLayout
     private lateinit var searchBox: EditText
@@ -112,6 +115,33 @@ class MainActivity : Activity() {
     @Volatile
     private var streamCandidate: StreamCandidate? = null
     private var cursorMode = false
+
+    // Auto native player (v0.1.3): intent timestamps + per-page guards.
+    // Written on the UI thread (bridge posts to it); read on the UI thread.
+    private var lastClickIntentAt = 0L
+    private var lastVideoPlayingAt = 0L
+    private var fullscreenIntentAt = 0L
+    private val dismissedCandidates = mutableSetOf<String>()
+    private val autoOpenedCandidates = mutableSetOf<String>()
+    private var lastPlayedCandidateUrl: String? = null
+    private val autoPlayerCheck = Runnable { maybeAutoOpenPlayer() }
+
+    // Continuous cursor movement: directions currently held + when the
+    // current hold started (for acceleration). Handler-driven so motion
+    // is smooth between key-repeat events, not steppy.
+    private val cursorHeldDirs = mutableSetOf<Int>()
+    private var cursorHoldStartedAt = 0L
+    private var cursorLoopRunning = false
+    private val cursorLoop = object : Runnable {
+        override fun run() {
+            if (!cursorMode || cursorHeldDirs.isEmpty()) {
+                cursorLoopRunning = false
+                return
+            }
+            stepCursor()
+            handler.postDelayed(this, CURSOR_FRAME_MS)
+        }
+    }
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackAtHome = 0L
@@ -123,6 +153,7 @@ class MainActivity : Activity() {
     private var lastBackHandledAt = 0L
     private var backInvokedCallback: OnBackInvokedCallback? = null
     private var suppressCenterUp = false
+    private var pendingOkDownAt = 0L
     private var errorDialogShownFor: String? = null
 
     private data class Tab(var url: String, var title: String)
@@ -131,7 +162,7 @@ class MainActivity : Activity() {
     private var currentTab = 0
 
     private val hideTopBar = Runnable {
-        if (browsing && !cursorMode && fullscreenView == null) {
+        if (browsing && fullscreenView == null) {
             topBar.visibility = View.GONE
             if (!webView.hasFocus()) webView.requestFocus()
         }
@@ -146,7 +177,10 @@ class MainActivity : Activity() {
         UiFonts.apply(root)
         setupWebView(webView)
         player = PlayerController(this, playerContainer, store) {
-            // Back from the native player: unfreeze the page.
+            // Back from the native player: never auto-reopen this stream
+            // on this page (the chip/menu manual path still works).
+            lastPlayedCandidateUrl?.let { dismissedCandidates.add(it) }
+            // Unfreeze the page.
             webView.resumeTimers()
             webView.onResume()
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -437,7 +471,7 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, 0)
             addView(keyChip("Menu", "browser menu"))
-            addView(keyChip("OK hold", "cursor mode"))
+            addView(keyChip("OK hold", "menu"))
             addView(keyChip("Back", "go back"))
         }
         homeContainer.addView(topRow)
@@ -530,6 +564,25 @@ class MainActivity : Activity() {
         }
         browserContainer.addView(streamChip)
 
+        // Discoverability for remotes with no Menu key (Sourabh's
+        // Motorola remote: D-pad+OK, Back, Home, volume, hotkeys only):
+        // briefly on each page load, say how to reach the menu.
+        hintChip = TextView(this).apply {
+            text = "Hold OK for menu  ·  Back to go back"
+            setTextColor(0xFFCBD5E1.toInt())
+            textSize = 14f
+            background = rounded(0xCC121826.toInt(), 0xFF26314F.toInt(),
+                radius = 999, strokeWidth = 1)
+            setPadding(dp(22), dp(10), dp(22), dp(10))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply { bottomMargin = dp(18) }
+            visibility = View.GONE
+        }
+        browserContainer.addView(hintChip)
+
         cursorView = CursorView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -537,6 +590,7 @@ class MainActivity : Activity() {
             )
             visibility = View.GONE
             isFocusable = false
+            contentDescription = "Tela cursor"
         }
         browserContainer.addView(cursorView)
 
@@ -593,6 +647,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(16), 0, 0)
             addView(keyChip("Back", "close"))
+            addView(keyChip("D-pad + OK", "choose"))
         }
         panelCard.addView(panelTitle)
         panelCard.addView(panelSubtitle)
@@ -667,6 +722,10 @@ class MainActivity : Activity() {
 
     private fun showHome() {
         browsing = false
+        stopCursorLoop()
+        cursorMode = false
+        if (::cursorView.isInitialized) cursorView.visibility = View.GONE
+        handler.removeCallbacks(autoPlayerCheck)
         browserContainer.visibility = View.GONE
         homeContainer.visibility = View.VISIBLE
         rebuildBookmarks()
@@ -855,7 +914,11 @@ class MainActivity : Activity() {
 
     // ---- Browsing ----------------------------------------------------------------
 
-    private fun openUrl(url: String) {
+    private fun openUrl(rawUrl: String) {
+        // YouTube home/watch -> leanback TV interface (remote-built).
+        val url = if (store.youtubeTv) {
+            Urls.youTubeTvRedirect(rawUrl) ?: rawUrl
+        } else rawUrl
         browsing = true
         homeContainer.visibility = View.GONE
         browserContainer.visibility = View.VISIBLE
@@ -865,13 +928,34 @@ class MainActivity : Activity() {
         applyUserAgentFor(url)
         webView.loadUrl(url)
         showTopBar()
+        showHintChip()
         webView.requestFocus()
+        applyNavigationModeForPage(url)
     }
 
     private fun applyUserAgentFor(url: String) {
+        // youtube.com/tv only serves the leanback UI to a TV user-agent;
+        // the desktop UA gets bounced back to the desktop site.
+        if (Urls.isYouTubeTvUrl(url)) {
+            webView.settings.userAgentString = TV_UA
+            return
+        }
         val site = Urls.siteKey(url)
         val desktop = store.desktopUaDefault != store.mobileUaFor(site)
         webView.settings.userAgentString = if (desktop) DESKTOP_UA else MOBILE_UA
+    }
+
+    /**
+     * Cursor is the browsing default (desktop streaming sites are built
+     * for a pointer; D-pad focus traversal there is erratic and often
+     * cannot scroll). Exceptions: the homepage (focus) and
+     * youtube.com/tv, whose leanback UI is built for D-pad focus.
+     * A manual toggle persists globally via Store.cursorByDefault.
+     */
+    private fun applyNavigationModeForPage(url: String) {
+        if (!browsing) return
+        val wantCursor = store.cursorByDefault && !Urls.isYouTubeTvUrl(url)
+        setCursorMode(wantCursor, persist = false, toast = false)
     }
 
     /** Site of the current page, from the UI-thread-maintained cache. Safe
@@ -909,6 +993,15 @@ class MainActivity : Activity() {
         }
         tabsButton.text = "Tabs (${tabs.size})"
         if (homeContainer.visibility == View.VISIBLE) updateHomeStatus()
+    }
+
+    private val hideHintChip = Runnable { hintChip.visibility = View.GONE }
+
+    private fun showHintChip() {
+        if (!browsing) return
+        hintChip.visibility = View.VISIBLE
+        handler.removeCallbacks(hideHintChip)
+        handler.postDelayed(hideHintChip, 3_500)
     }
 
     private fun showTopBar() {
@@ -1022,6 +1115,24 @@ class MainActivity : Activity() {
     }
 
     private inner class CosmeticBridge {
+        /** A <video> on the page started playing (JS-bridge thread). */
+        @JavascriptInterface
+        fun onVideoPlaying() {
+            runOnUiThread {
+                lastVideoPlayingAt = SystemClock.uptimeMillis()
+                scheduleAutoPlayerCheck()
+            }
+        }
+
+        /** Page entered fullscreen video (JS-bridge thread). */
+        @JavascriptInterface
+        fun onVideoFullscreen() {
+            runOnUiThread {
+                fullscreenIntentAt = SystemClock.uptimeMillis()
+                scheduleAutoPlayerCheck()
+            }
+        }
+
         /** Called from injected JS with the classes/ids present on the page. */
         @JavascriptInterface
         fun hiddenCss(classes: String, ids: String, exceptions: String): String =
@@ -1091,6 +1202,13 @@ class MainActivity : Activity() {
             if (url.startsWith("http://") || url.startsWith("https://") ||
                 url.startsWith("about:")
             ) {
+                if (request.isForMainFrame && store.youtubeTv) {
+                    Urls.youTubeTvRedirect(url)?.let { target ->
+                        applyUserAgentFor(target)
+                        view.loadUrl(target)
+                        return true
+                    }
+                }
                 applyUserAgentFor(url)
                 return false
             }
@@ -1107,7 +1225,12 @@ class MainActivity : Activity() {
             currentPageUrl = url
             blockedOnPage.set(0)
             streamCandidate = null
+            dismissedCandidates.clear()
+            autoOpenedCandidates.clear()
+            fullscreenIntentAt = 0L
+            handler.removeCallbacks(autoPlayerCheck)
             streamChip.visibility = View.GONE
+            applyNavigationModeForPage(url)
             errorDialogShownFor = null
             addressView.text = url
             tabs[currentTab].url = url
@@ -1122,6 +1245,7 @@ class MainActivity : Activity() {
             tabs[currentTab].url = url
             view.title?.let { if (it.isNotBlank()) tabs[currentTab].title = it }
             updateShieldButton()
+            injectPageHelpers()
             injectCosmeticFilters(url)
         }
 
@@ -1175,6 +1299,17 @@ class MainActivity : Activity() {
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
+            fullscreenIntentAt = SystemClock.uptimeMillis()
+            // Fullscreen request + sniffed stream + auto on: native
+            // player instead of the laggy web fullscreen player.
+            val candidate = streamCandidate
+            if (store.autoPlayer && candidate != null && !player.isActive &&
+                candidate.url !in dismissedCandidates
+            ) {
+                callback.onCustomViewHidden()
+                scheduleAutoPlayerCheck(immediate = true)
+                return
+            }
             if (fullscreenView != null) {
                 callback.onCustomViewHidden()
                 return
@@ -1272,6 +1407,62 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * Light page helpers, injected on every page finish (shield or not):
+     * visible focus outline + no tap flash for remote navigation, sane
+     * overscroll, and a <video> play/fullscreen observer that feeds the
+     * auto native player its intent signal. Same-origin iframes are
+     * hooked best-effort; cross-origin players cannot be observed this
+     * way (their manifest sniff + a recent click still counts).
+     */
+    private fun injectPageHelpers() {
+        val script = """
+            (function(){
+              try{
+                if(window.__telaHelpers) return; window.__telaHelpers=1;
+                var st=document.createElement('style');
+                st.textContent='*{-webkit-tap-highlight-color:transparent !important;}'+
+                  ':focus{outline:3px solid #8B7CFF !important;outline-offset:2px !important;}'+
+                  'html,body{overscroll-behavior:auto;}';
+                (document.head||document.documentElement).appendChild(st);
+                function hookVideo(v){
+                  try{
+                    if(!v || v.__telaHooked) return; v.__telaHooked=1;
+                    v.addEventListener('play',function(){
+                      try{ window.__tela.onVideoPlaying(); }catch(e){}
+                    });
+                  }catch(e){}
+                }
+                function hookDoc(doc){
+                  try{
+                    var vs=doc.querySelectorAll('video');
+                    for(var i=0;i<vs.length;i++) hookVideo(vs[i]);
+                    var fs=doc.querySelectorAll('iframe');
+                    for(var j=0;j<fs.length;j++){
+                      try{ if(fs[j].contentDocument) hookDoc(fs[j].contentDocument); }catch(e){}
+                    }
+                  }catch(e){}
+                }
+                hookDoc(document);
+                try{
+                  new MutationObserver(function(){ hookDoc(document); })
+                    .observe(document.documentElement,{childList:true,subtree:true});
+                }catch(e){}
+                document.addEventListener('fullscreenchange',function(){
+                  try{
+                    if(document.fullscreenElement) window.__tela.onVideoFullscreen();
+                  }catch(e){}
+                });
+              }catch(e){}
+            })();
+        """.trimIndent()
+        try {
+            webView.evaluateJavascript(script, null)
+        } catch (e: Throwable) {
+            // Helpers are best-effort; never break page load for them.
+        }
+    }
+
     // ---- Cosmetic filtering ------------------------------------------------------
 
     private fun injectCosmeticFilters(url: String) {
@@ -1351,13 +1542,51 @@ class MainActivity : Activity() {
             if (browsing && !player.isActive) {
                 streamChip.text = "▶  Play in player · ${kind.name}"
                 streamChip.visibility = View.VISIBLE
-                Toast.makeText(
-                    this,
-                    "Stream found — Menu → Play in player",
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (!store.autoPlayer) {
+                    Toast.makeText(
+                        this,
+                        "Stream found — Menu → Play in player",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                scheduleAutoPlayerCheck()
             }
         }
+    }
+
+    /**
+     * Debounced auto-open check: ~1.2 s lets a better manifest candidate
+     * (master playlist over a variant, manifest over a direct file) win
+     * before we commit to the native player.
+     */
+    private fun scheduleAutoPlayerCheck(immediate: Boolean = false) {
+        if (!store.autoPlayer) return
+        handler.removeCallbacks(autoPlayerCheck)
+        handler.postDelayed(autoPlayerCheck, if (immediate) 150L else 1_200L)
+    }
+
+    private fun maybeAutoOpenPlayer() {
+        val candidate = streamCandidate ?: return
+        val now = SystemClock.uptimeMillis()
+        fun age(at: Long): Long? = if (at == 0L) null else now - at
+        val open = AutoPlayerPolicy.shouldAutoOpen(
+            AutoPlayerPolicy.Inputs(
+                enabled = store.autoPlayer,
+                browsing = browsing,
+                panelOpen = panelVisible,
+                playerActive = player.isActive,
+                candidateKind = candidate.kind,
+                dismissed = candidate.url in dismissedCandidates,
+                alreadyAutoOpened = candidate.url in autoOpenedCandidates,
+                clickAgeMs = age(lastClickIntentAt),
+                videoPlayingAgeMs = age(lastVideoPlayingAt),
+                fullscreenRequested = fullscreenView != null ||
+                    (fullscreenIntentAt != 0L && now - fullscreenIntentAt < 20_000L)
+            )
+        )
+        if (!open) return
+        autoOpenedCandidates.add(candidate.url)
+        playStreamInPlayer()
     }
 
     private fun playStreamInPlayer() {
@@ -1366,7 +1595,19 @@ class MainActivity : Activity() {
             return
         }
         streamChip.visibility = View.GONE
-        // Freeze the page so nothing competes with the player for CPU/network.
+        lastPlayedCandidateUrl = candidate.url
+        if (fullscreenView != null) exitFullscreenVideo()
+        // Pause the web player first so two players never fight, then
+        // freeze the page so nothing competes for CPU/network.
+        try {
+            webView.evaluateJavascript(
+                "(function(){var vs=document.querySelectorAll('video');" +
+                    "for(var i=0;i<vs.length;i++){try{vs[i].pause();}catch(e){}}})()",
+                null
+            )
+        } catch (e: Throwable) {
+            // Pausing is best-effort; freezing below still applies.
+        }
         webView.onPause()
         webView.pauseTimers()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -1384,6 +1625,7 @@ class MainActivity : Activity() {
     )
 
     private fun showPanel(title: String, subtitle: String, items: List<PanelItem>) {
+        stopCursorLoop()
         panelTitle.text = title
         panelSubtitle.text = subtitle
         panelRows.removeAllViews()
@@ -1536,6 +1778,15 @@ class MainActivity : Activity() {
         items.add(PanelItem("Cursor mode", if (cursorMode) "On" else "Off") {
             setCursorMode(!cursorMode)
         })
+        items.add(
+            PanelItem(
+                "Auto-play in Tela player",
+                if (store.autoPlayer) "On" else "Off"
+            ) {
+                store.autoPlayer = !store.autoPlayer
+                if (store.autoPlayer) scheduleAutoPlayerCheck()
+            }
+        )
         items.add(PanelItem("Reload") { webView.reload() })
         items.add(PanelItem("Home") { showHome() })
         items.add(PanelItem("Settings") { showSettings() })
@@ -1578,6 +1829,28 @@ class MainActivity : Activity() {
                 store.desktopUaDefault = !store.desktopUaDefault
                 showSettings()
             },
+            PanelItem(
+                "Auto-play in Tela player",
+                if (store.autoPlayer) "On" else "Off"
+            ) {
+                store.autoPlayer = !store.autoPlayer
+                showSettings()
+            },
+            PanelItem(
+                "Cursor navigation by default",
+                if (store.cursorByDefault) "On" else "Off"
+            ) {
+                store.cursorByDefault = !store.cursorByDefault
+                if (browsing) applyNavigationModeForPage(currentPageUrl)
+                showSettings()
+            },
+            PanelItem(
+                "YouTube TV interface",
+                if (store.youtubeTv) "On" else "Off"
+            ) {
+                store.youtubeTv = !store.youtubeTv
+                showSettings()
+            },
             PanelItem("Video quality cap", qualityLabel) {
                 store.qualityCap = when (store.qualityCap) {
                     1080 -> 720
@@ -1607,7 +1880,7 @@ class MainActivity : Activity() {
                 }
             },
             PanelItem("Clear browsing data") { confirmClearData() },
-            PanelItem("About Tela", "0.1.2") { showAbout() }
+            PanelItem("About Tela", "0.1.3") { showAbout() }
         )
         showPanel(
             "Settings",
@@ -1642,7 +1915,7 @@ class MainActivity : Activity() {
 
     private fun showAbout() {
         AlertDialog.Builder(this)
-            .setTitle("Tela 0.1.2")
+            .setTitle("Tela 0.1.3")
             .setMessage(
                 "A minimal browser for Android TV. No accounts, no telemetry, no ads.\n\n" +
                     "Ad blocking: Brave's adblock-rust engine (MPL-2.0) with EasyList, " +
@@ -1657,46 +1930,190 @@ class MainActivity : Activity() {
 
     // ---- Cursor mode -------------------------------------------------------------------
 
-    private fun setCursorMode(enabled: Boolean) {
+    /**
+     * Cursor mode: the browsing default since v0.1.3. Manual toggles
+     * (menu / long-press OK) persist globally; automatic per-page
+     * application (homepage, youtube.com/tv) does not.
+     */
+    private fun setCursorMode(
+        enabled: Boolean,
+        persist: Boolean = true,
+        toast: Boolean = true
+    ) {
+        if (persist) store.cursorByDefault = enabled
         cursorMode = enabled
+        if (!::cursorView.isInitialized) return
         cursorView.visibility = if (enabled) View.VISIBLE else View.GONE
         if (enabled) {
-            if (cursorView.cursorX == 0f) {
+            // Visible immediately, starting centre-ish on first use or
+            // if the container was not laid out when first enabled.
+            if (cursorView.cursorX == 0f && browserContainer.width > 0) {
                 cursorView.cursorX = browserContainer.width / 2f
                 cursorView.cursorY = browserContainer.height / 2f
             }
+            if (cursorView.cursorX == 0f) {
+                // Container may not be laid out yet (deep-link launch):
+                // centre as soon as it is, so the cursor is never
+                // stranded in the corner.
+                browserContainer.post {
+                    if (cursorMode && cursorView.cursorX == 0f &&
+                        browserContainer.width > 0
+                    ) {
+                        cursorView.cursorX = browserContainer.width / 2f
+                        cursorView.cursorY = browserContainer.height / 2f
+                        updateCursorDescription()
+                        cursorView.invalidate()
+                    }
+                }
+            }
+            updateCursorDescription()
             cursorView.invalidate()
             topBar.visibility = View.GONE
-            Toast.makeText(
-                this,
-                "Cursor mode: D-pad moves, OK clicks, Back exits",
-                Toast.LENGTH_SHORT
-            ).show()
+            handler.removeCallbacks(hideTopBar)
+            if (toast) {
+                Toast.makeText(
+                    this,
+                    "Cursor: D-pad moves, OK clicks, hold OK for menu",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } else {
+            stopCursorLoop()
+            if (toast && browsing) {
+                Toast.makeText(
+                    this,
+                    "Focus mode: D-pad moves focus, hold OK for menu",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 
-    private fun moveCursor(dx: Int, dy: Int, repeatCount: Int) {
-        val speed = dp(14) + repeatCount * dp(6)
+    private fun updateCursorDescription() {
+        cursorView.contentDescription =
+            "Tela cursor ${cursorView.cursorX.toInt()},${cursorView.cursorY.toInt()}"
+    }
+
+    private fun stopCursorLoop() {
+        cursorHeldDirs.clear()
+        cursorLoopRunning = false
+        handler.removeCallbacks(cursorLoop)
+    }
+
+    /** D-pad direction pressed (cursor mode): start continuous motion. */
+    private fun cursorDirectionDown(keyCode: Int) {
+        if (cursorHeldDirs.isEmpty()) {
+            cursorHoldStartedAt = SystemClock.uptimeMillis()
+        }
+        cursorHeldDirs.add(keyCode)
+        if (!cursorLoopRunning) {
+            cursorLoopRunning = true
+            stepCursor()
+            handler.postDelayed(cursorLoop, CURSOR_FRAME_MS)
+        }
+    }
+
+    private fun cursorDirectionUp(keyCode: Int) {
+        cursorHeldDirs.remove(keyCode)
+        if (cursorHeldDirs.isEmpty()) stopCursorLoop()
+    }
+
+    /**
+     * One frame of cursor motion. Speed ramps from precise to fast the
+     * longer the direction is held. Near the top/bottom edge the page
+     * scrolls smoothly under a cursor that stays in a generous edge
+     * zone, instead of the cursor pinning to the very edge first.
+     * Hover mouse-move events are dispatched so sites show hover
+     * states (menus, player controls) like a real pointer.
+     */
+    private fun stepCursor() {
         val maxX = browserContainer.width.toFloat()
         val maxY = browserContainer.height.toFloat()
-        cursorView.cursorX = (cursorView.cursorX + dx * speed).coerceIn(0f, maxX)
-        cursorView.cursorY = (cursorView.cursorY + dy * speed).coerceIn(0f, maxY)
+        if (maxX <= 0f || maxY <= 0f) return
+        if (cursorView.cursorX == 0f && cursorView.cursorY == 0f) {
+            cursorView.cursorX = maxX / 2f
+            cursorView.cursorY = maxY / 2f
+        }
+        val heldMs = SystemClock.uptimeMillis() - cursorHoldStartedAt
+        val ramp = (heldMs / 1_200f).coerceIn(0f, 1f)
+        // dp per frame at ~60fps: ~300 dp/s precise -> ~1260 dp/s fast.
+        val step = dp(5) + ramp * dp(16)
+        var dx = 0f
+        var dy = 0f
+        if (KeyEvent.KEYCODE_DPAD_LEFT in cursorHeldDirs) dx -= step
+        if (KeyEvent.KEYCODE_DPAD_RIGHT in cursorHeldDirs) dx += step
+        if (KeyEvent.KEYCODE_DPAD_UP in cursorHeldDirs) dy -= step
+        if (KeyEvent.KEYCODE_DPAD_DOWN in cursorHeldDirs) dy += step
+
+        val edge = dp(90).toFloat()
+        var scrollY = 0
+        if (dy > 0 && cursorView.cursorY > maxY - edge) {
+            scrollY = (dy * 1.6f).toInt()
+            cursorView.cursorY = minOf(cursorView.cursorY + dy * 0.35f, maxY - dp(24))
+        } else if (dy < 0 && cursorView.cursorY < edge) {
+            scrollY = (dy * 1.6f).toInt()
+            cursorView.cursorY = maxOf(cursorView.cursorY + dy * 0.35f, dp(24).toFloat())
+        } else {
+            cursorView.cursorY = (cursorView.cursorY + dy).coerceIn(0f, maxY)
+        }
+        cursorView.cursorX = (cursorView.cursorX + dx).coerceIn(0f, maxX)
+        if (scrollY != 0) webView.scrollBy(0, scrollY)
+        updateCursorDescription()
         cursorView.invalidate()
-        // Scroll the page when pushing against the top/bottom edge.
-        if (dy > 0 && cursorView.cursorY > maxY - dp(40)) webView.scrollBy(0, dp(120))
-        if (dy < 0 && cursorView.cursorY < dp(40)) webView.scrollBy(0, -dp(120))
+        dispatchHover()
+    }
+
+    private fun dispatchHover() {
+        val now = SystemClock.uptimeMillis()
+        val event = MotionEvent.obtain(
+            now, now, MotionEvent.ACTION_HOVER_MOVE,
+            cursorView.cursorX, cursorView.cursorY, 0
+        )
+        event.source = InputDevice.SOURCE_MOUSE
+        try {
+            webView.dispatchGenericMotionEvent(event)
+        } catch (e: Throwable) {
+            // Hover is cosmetic; never break navigation for it.
+        }
+        event.recycle()
     }
 
     private fun cursorClick() {
-        val now = android.os.SystemClock.uptimeMillis()
+        lastClickIntentAt = SystemClock.uptimeMillis()
+        // The stream chip sits above the WebView; a cursor click on it
+        // must hit the chip, not the page behind it.
+        if (streamChip.visibility == View.VISIBLE &&
+            cursorView.cursorX >= streamChip.left &&
+            cursorView.cursorX <= streamChip.right &&
+            cursorView.cursorY >= streamChip.top &&
+            cursorView.cursorY <= streamChip.bottom
+        ) {
+            playStreamInPlayer()
+            return
+        }
+        val now = SystemClock.uptimeMillis()
         val x = cursorView.cursorX
         val y = cursorView.cursorY
-        webView.dispatchTouchEvent(
-            MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
-        )
-        webView.dispatchTouchEvent(
-            MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0)
-        )
+        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(now, now + 60, MotionEvent.ACTION_UP, x, y, 0)
+        webView.dispatchTouchEvent(down)
+        webView.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+        // The click may start a web video; if a stream is already
+        // sniffed, this intent can auto-open the native player.
+        scheduleAutoPlayerCheck()
+    }
+
+    /** Smooth page-up/down (channel keys / FF-RW outside the player). */
+    private fun pageScroll(direction: Int) {
+        val amount = (browserContainer.height * 0.85f * direction).toInt()
+        if (amount == 0) return
+        try {
+            webView.flingScroll(0, amount)
+        } catch (e: Throwable) {
+            webView.scrollBy(0, amount)
+        }
     }
 
     inner class CursorView(context: android.content.Context) : View(context) {
@@ -1749,72 +2166,145 @@ class MainActivity : Activity() {
             if (player.handleKey(event)) return true
             return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            if (panelVisible) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_MENU -> {
-                        hidePanel()
-                        return true
-                    }
-                    // Everything else (D-pad focus, OK) goes to the panel rows.
-                    else -> return super.dispatchKeyEvent(event)
-                }
-            }
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MENU -> {
-                    if (browsing) showBrowserMenu() else showSettings()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
-                KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    if (browsing) {
-                        forwardMediaKey(event.keyCode)
-                        return true
-                    }
-                }
-            }
-            if (browsing && cursorMode) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> moveCursor(-1, 0, event.repeatCount)
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> moveCursor(1, 0, event.repeatCount)
-                    KeyEvent.KEYCODE_DPAD_UP -> moveCursor(0, -1, event.repeatCount)
-                    KeyEvent.KEYCODE_DPAD_DOWN -> moveCursor(0, 1, event.repeatCount)
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> cursorClick()
-                    else -> return super.dispatchKeyEvent(event)
-                }
+        if (panelVisible) {
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                event.keyCode == KeyEvent.KEYCODE_MENU
+            ) {
+                hidePanel()
                 return true
             }
-            if (browsing && fullscreenView == null) {
-                // Long-press OK toggles cursor mode.
-                if ((event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                        event.keyCode == KeyEvent.KEYCODE_ENTER) &&
-                    event.repeatCount == LONG_PRESS_REPEATS && webView.hasFocus()
-                ) {
-                    suppressCenterUp = true
-                    setCursorMode(true)
-                    return true
-                }
-                // D-pad Up at the very top of the page reveals the top bar.
-                if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP &&
-                    webView.hasFocus() && !webView.canScrollVertically(-1) &&
-                    topBar.visibility != View.VISIBLE
-                ) {
-                    showTopBar()
-                    shieldButton.requestFocus()
-                    return true
-                }
-            }
+            // Everything else (D-pad focus, OK) goes to the panel rows.
+            return super.dispatchKeyEvent(event)
         }
-        if (event.action == KeyEvent.ACTION_UP && suppressCenterUp &&
+
+        // Cursor direction release stops continuous motion.
+        if (event.action == KeyEvent.ACTION_UP && browsing && cursorMode &&
+            event.keyCode in DPAD_DIRECTIONS
+        ) {
+            cursorDirectionUp(event.keyCode)
+            return true
+        }
+        if (event.action == KeyEvent.ACTION_UP &&
             (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
                 event.keyCode == KeyEvent.KEYCODE_ENTER)
         ) {
-            suppressCenterUp = false
+            if (suppressCenterUp) {
+                suppressCenterUp = false
+                pendingOkDownAt = 0L
+                return true
+            }
+            if (pendingOkDownAt != 0L && browsing && fullscreenView == null) {
+                // Short press: click on release, so a long press can
+                // open the menu without clicking through first.
+                pendingOkDownAt = 0L
+                if (cursorMode) {
+                    cursorClick()
+                } else {
+                    lastClickIntentAt = SystemClock.uptimeMillis()
+                    scheduleAutoPlayerCheck()
+                    val now = SystemClock.uptimeMillis()
+                    webView.dispatchKeyEvent(
+                        KeyEvent(now, now, KeyEvent.ACTION_DOWN, event.keyCode, 0)
+                    )
+                    webView.dispatchKeyEvent(
+                        KeyEvent(now, now, KeyEvent.ACTION_UP, event.keyCode, 0)
+                    )
+                }
+                return true
+            }
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_SETTINGS -> {
+                showSettings()
+                return true
+            }
+            KeyEvent.KEYCODE_TV, KeyEvent.KEYCODE_GUIDE,
+            KeyEvent.KEYCODE_TV_INPUT -> {
+                if (browsing) showBrowserMenu() else showSettings()
+                return true
+            }
+            KeyEvent.KEYCODE_SEARCH, KeyEvent.KEYCODE_ASSIST,
+            KeyEvent.KEYCODE_VOICE_ASSIST -> {
+                showHome()
+                searchBox.requestFocus()
+                return true
+            }
+            KeyEvent.KEYCODE_MENU -> {
+                if (browsing) showBrowserMenu() else showSettings()
+                return true
+            }
+            // Bonus page scroll on remotes that have channel keys (his
+            // doesn't — D-pad edge auto-scroll is the real path). Scroll
+            // up only ever scrolls up; it never opens chrome (v0.1.3
+            // fix for the top strip stealing focus on DPAD_UP).
+            KeyEvent.KEYCODE_CHANNEL_UP -> {
+                if (browsing) { pageScroll(-1); return true }
+            }
+            KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                if (browsing) { pageScroll(1); return true }
+            }
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                if (browsing) {
+                    forwardMediaKey(event.keyCode)
+                    return true
+                }
+            }
+            // FF/RW double as page scroll outside the player; in-page
+            // video seeking stays on the player's own keys / media keys.
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (browsing) { pageScroll(1); return true }
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (browsing) { pageScroll(-1); return true }
+            }
+        }
+
+        if (!browsing || fullscreenView != null) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        // Long-press OK opens the browser menu, in either mode. His
+        // remote has no Menu key, so this is THE way in; the
+        // cursor/focus toggle lives inside the menu.
+        if ((event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                event.keyCode == KeyEvent.KEYCODE_ENTER) &&
+            event.repeatCount == LONG_PRESS_REPEATS
+        ) {
+            suppressCenterUp = true
+            stopCursorLoop()
+            showBrowserMenu()
             return true
         }
+
+        if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+            event.keyCode == KeyEvent.KEYCODE_ENTER
+        ) {
+            if (event.repeatCount == 0) {
+                pendingOkDownAt = SystemClock.uptimeMillis()
+            }
+            return true
+        }
+
+        if (cursorMode) {
+            when (event.keyCode) {
+                in DPAD_DIRECTIONS -> {
+                    // Continuous handler-driven motion; key repeats are
+                    // ignored beyond keeping the direction held.
+                    if (event.repeatCount == 0) cursorDirectionDown(event.keyCode)
+                    return true
+                }
+                else -> return super.dispatchKeyEvent(event)
+            }
+        }
+
+        // Focus mode: let the WebView handle D-pad traversal. DPAD_UP
+        // at page top does nothing special any more — hold OK for menu.
         return super.dispatchKeyEvent(event)
     }
 
@@ -1871,7 +2361,6 @@ class MainActivity : Activity() {
     private fun handleBack(repeatCount: Int = 0) {
         when {
             fullscreenView != null -> exitFullscreenVideo()
-            cursorMode -> setCursorMode(false)
             browsing && repeatCount >= LONG_PRESS_REPEATS -> showBrowserMenu()
             browsing && webView.canGoBack() -> webView.goBack()
             browsing -> showHome()
@@ -1911,6 +2400,11 @@ class MainActivity : Activity() {
         private const val GREEN = 0xFF7EE2A0.toInt()
         private const val MUTED = 0xFF94A3B8.toInt()
         private const val LONG_PRESS_REPEATS = 8
+        private const val CURSOR_FRAME_MS = 16L
+        private val DPAD_DIRECTIONS = setOf(
+            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN
+        )
         private const val BACK_SOURCE_KEY = "key"
         private const val BACK_SOURCE_CALLBACK = "callback"
 
@@ -1929,6 +2423,10 @@ class MainActivity : Activity() {
         const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) " +
                 "Chrome/131.0.0.0 Safari/537.36"
+        // TV user-agent so youtube.com/tv serves the leanback UI.
+        const val TV_UA =
+            "Mozilla/5.0 (SMART-TV; Linux; Tizen 7.0) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) 85.0.4183.93/7.0 TV Safari/537.36"
         const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 11; Android TV) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"

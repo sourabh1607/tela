@@ -70,6 +70,57 @@ object Urls {
         }
     }
 
+    private val YOUTUBE_HOSTS = setOf("youtube.com", "www.youtube.com", "m.youtube.com")
+
+    fun isYouTubeTvUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        if (hostOf(url) !in YOUTUBE_HOSTS) return false
+        val path = try { URI(url).path ?: "" } catch (e: Exception) { "" }
+        return path == "/tv" || path.startsWith("/tv/")
+    }
+
+    /**
+     * Maps youtube.com home/watch to the leanback TV interface
+     * (youtube.com/tv), which is built for a remote — the desktop site
+     * is not. Returns the URL to load, or null to load [url] as-is.
+     * Only home and watch/shorts/live/embed are redirected; account,
+     * studio, feed, results and everything else pass through, and /tv
+     * itself never redirects (no loops).
+     */
+    fun youTubeTvRedirect(url: String): String? {
+        val uri = try { URI(url) } catch (e: Exception) { return null }
+        val host = uri.host?.lowercase() ?: return null
+        if (host !in YOUTUBE_HOSTS) return null
+        val path = uri.path ?: "/"
+        if (path == "/tv" || path.startsWith("/tv/")) return null
+        return when {
+            path == "/" || path.isEmpty() -> "https://www.youtube.com/tv"
+            path == "/watch" -> {
+                val id = queryParam(uri.rawQuery, "v")
+                if (id.isNullOrBlank()) "https://www.youtube.com/tv"
+                else "https://www.youtube.com/tv#/watch/video/$id"
+            }
+            path.startsWith("/shorts/") || path.startsWith("/live/") ||
+                path.startsWith("/embed/") -> {
+                val id = path.substringAfterLast('/').takeIf { it.isNotBlank() }
+                if (id == null) null
+                else "https://www.youtube.com/tv#/watch/video/$id"
+            }
+            else -> null
+        }
+    }
+
+    private fun queryParam(rawQuery: String?, name: String): String? {
+        if (rawQuery.isNullOrBlank()) return null
+        for (pair in rawQuery.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq) == name) {
+                return pair.substring(eq + 1).takeIf { it.isNotBlank() }
+            }
+        }
+        return null
+    }
+
     /** Maps a WebView subresource to the request type filter lists expect. */
     fun requestType(url: String, isMainFrame: Boolean): String {
         if (isMainFrame) return "document"

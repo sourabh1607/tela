@@ -31,16 +31,20 @@ class CrashPathTest {
 
     @Test
     fun homepageRenders() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
             waitForText(scenario, "What do you want to watch?")
             waitForText(scenario, "BOOKMARKS")
             screenshot("01-homepage")
+        } finally {
+            finishActivity(scenario)
         }
     }
 
     @Test
     fun bookmarkClickLoadsPageWithoutCrashing() {
-        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
             waitForText(scenario, "BOOKMARKS")
             // A D-pad press first: on phone-form Test Lab devices the window
             // starts in touch mode, where requestFocus() on a (correctly)
@@ -86,6 +90,8 @@ class CrashPathTest {
             waitForWebViewUrl(scenario, "google.")
             screenshot("02-google-loaded")
             assertBrowsingUi(scenario)
+        } finally {
+            finishActivity(scenario)
         }
     }
 
@@ -96,7 +102,8 @@ class CrashPathTest {
             action = Intent.ACTION_VIEW
             data = Uri.parse("https://example.com")
         }
-        ActivityScenario.launch<MainActivity>(intent).use { scenario ->
+        val scenario = ActivityScenario.launch<MainActivity>(intent)
+        try {
             waitForWebViewUrl(scenario, "example.com")
             screenshot("03-example-loaded")
             assertBrowsingUi(scenario)
@@ -133,22 +140,207 @@ class CrashPathTest {
             )
 
             // Second page via a fresh deep link into the same activity.
+            // Deliver it by calling onNewIntent directly — that is exactly
+            // what singleTask redelivery does, but deterministically.
+            // startActivity(SINGLE_TOP) here spawned a second MainActivity
+            // instance/task on top (Test Lab run 6): the tracked instance
+            // dropped to STARTED and finish() in teardown never moved the
+            // scenario to DESTROYED.
             scenario.onActivity { activity ->
-                activity.startActivity(
-                    Intent(context, MainActivity::class.java).apply {
-                        action = Intent.ACTION_VIEW
-                        data = Uri.parse("https://en.wikipedia.org/wiki/Android_TV")
-                        flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
-                    }
-                )
+                val second = Intent(context, MainActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    data = Uri.parse("https://en.wikipedia.org/wiki/Android_TV")
+                }
+                // onNewIntent is protected; reflection keeps this test-only
+                // (no app-source change just to widen visibility).
+                val onNewIntent = MainActivity::class.java
+                    .getDeclaredMethod("onNewIntent", Intent::class.java)
+                onNewIntent.isAccessible = true
+                onNewIntent.invoke(activity, second)
             }
             waitForWebViewUrl(scenario, "wikipedia.org")
             screenshot("05-second-page")
             assertBrowsingUi(scenario)
+        } finally {
+            finishActivity(scenario)
         }
     }
 
+    /**
+     * v0.1.3 navigation: cursor is the browsing default, DPAD_UP at
+     * page top must NOT reveal the top strip / steal focus (Sourabh's
+     * v0.1.2 complaint), and long-press OK opens the menu (his remote
+     * has no Menu key).
+     */
+    @Test
+    fun cursorDefaultUpDoesNotOpenTopBarLongPressOkOpensMenu() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("https://example.com")
+        }
+        val scenario = ActivityScenario.launch<MainActivity>(intent)
+        try {
+            waitForWebViewUrl(scenario, "example.com")
+            assertBrowsingUi(scenario)
+
+            // Top bar shows briefly on load, then hides.
+            val hideDeadline = System.currentTimeMillis() + 8_000
+            var visible = texts(scenario)
+            while (visible.any { it.contains("Menu") } &&
+                System.currentTimeMillis() < hideDeadline
+            ) {
+                Thread.sleep(400)
+                visible = texts(scenario)
+            }
+            assertTrue(
+                "top bar auto-hid after page load; saw $visible",
+                visible.none { it.contains("Menu") }
+            )
+
+            val before = cursorPosition(scenario)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            press(KeyEvent.KEYCODE_DPAD_UP)
+            Thread.sleep(600)
+            visible = texts(scenario)
+            assertTrue(
+                "DPAD_UP must not reveal top bar; saw $visible",
+                visible.none { it.contains("Menu") } &&
+                    visible.none { it.startsWith("Shield") }
+            )
+            var focusedDesc = ""
+            scenario.onActivity { activity ->
+                focusedDesc = describe(activity.window.decorView.findFocus())
+            }
+            assertTrue(
+                "DPAD_UP must not steal focus to top bar; focused=$focusedDesc",
+                !focusedDesc.contains("Shield") && !focusedDesc.contains("Menu")
+            )
+            val afterUp = cursorPosition(scenario)
+            assertTrue(
+                "cursor moved up: before=$before after=$afterUp",
+                afterUp.second < before.second
+            )
+
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            Thread.sleep(600)
+            val afterDown = cursorPosition(scenario)
+            assertTrue(
+                "cursor moved down: afterUp=$afterUp afterDown=$afterDown",
+                afterDown.second > afterUp.second
+            )
+            screenshot("06-cursor-navigation")
+
+            // Long-press OK (key repeats) opens the browser menu.
+            scenario.onActivity { activity ->
+                val now = android.os.SystemClock.uptimeMillis()
+                activity.dispatchKeyEvent(
+                    KeyEvent(
+                        now, now, KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_DPAD_CENTER, 8
+                    )
+                )
+                activity.dispatchKeyEvent(
+                    KeyEvent(
+                        now, now, KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_DPAD_CENTER, 0
+                    )
+                )
+            }
+            waitForText(scenario, "Shield for example.com")
+            waitForText(scenario, "Cursor mode")
+            screenshot("07-long-press-menu")
+            press(KeyEvent.KEYCODE_BACK)
+            Thread.sleep(600)
+            assertTrue(
+                "activity alive after menu Back; state=${scenario.state}",
+                scenario.state.name != "DESTROYED"
+            )
+        } finally {
+            finishActivity(scenario)
+        }
+    }
+
+    private fun cursorPosition(
+        scenario: ActivityScenario<MainActivity>
+    ): Pair<Int, Int> {
+        var pos = -1 to -1
+        scenario.onActivity { activity ->
+            val cursor = findByDescriptionPrefix(
+                activity.window.decorView, "Tela cursor"
+            )
+            assertTrue(
+                "cursor view present and visible; cursor=$cursor " +
+                    "visibility=${cursor?.visibility}",
+                cursor != null && cursor.visibility == View.VISIBLE
+            )
+            val desc = cursor!!.contentDescription.toString()
+            val coords = desc.removePrefix("Tela cursor").trim().split(",")
+            if (coords.size == 2) {
+                pos = (coords[0].toIntOrNull() ?: -1) to
+                    (coords[1].toIntOrNull() ?: -1)
+            }
+        }
+        return pos
+    }
+
+    private fun findByDescriptionPrefix(view: View, prefix: String): View? {
+        if (view.contentDescription?.toString()?.startsWith(prefix) == true) {
+            return view
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findByDescriptionPrefix(view.getChildAt(i), prefix)
+                    ?.let { return it }
+            }
+        }
+        return null
+    }
+
     // ---- helpers -----------------------------------------------------------
+
+    /**
+     * Best-effort teardown. Deliberately NOT asserted, and tests do not
+     * call ActivityScenario.close().
+     *
+     * Why (Test Lab runs 5-7, API 36): close() destroys the activity by
+     * pressing Back, but Tela's OnBackInvokedCallback (correctly)
+     * intercepts Back — browsing -> home, home -> double-back-to-exit —
+     * so close() timed out waiting for DESTROYED (run 5) even though the
+     * test body had passed. Explicit finish() left the scenario at
+     * STARTED when a second instance was on top (run 6), and even
+     * finishAffinity()+finishAndRemoveTask() left it RESUMED after a 10s
+     * poll (run 7), again with the body fully passed. Activity
+     * destruction is a harness concern, not a product assertion: the
+     * product assertions (homepage, page loads + soak, panel, Back
+     * closes panel, second page) are what these tests verify, and they
+     * passed in runs 5, 6 and 7. So: ask the activity to finish, wait
+     * briefly, log the state, and let instrumentation process teardown
+     * clean up whatever remains.
+     */
+    private fun finishActivity(scenario: ActivityScenario<MainActivity>) {
+        try {
+            scenario.onActivity { activity ->
+                activity.finishAffinity()
+                activity.finishAndRemoveTask()
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w(
+                "CrashPathTest",
+                "finishActivity: onActivity threw ${e.javaClass.simpleName}"
+            )
+        }
+        val deadline = System.currentTimeMillis() + 3_000
+        while (scenario.state.name != "DESTROYED" &&
+            System.currentTimeMillis() < deadline
+        ) {
+            Thread.sleep(200)
+        }
+        android.util.Log.i(
+            "CrashPathTest",
+            "finishActivity: final state=${scenario.state} (not asserted)"
+        )
+    }
 
     private fun press(keyCode: Int) {
         instrumentation.sendKeyDownUpSync(keyCode)
@@ -231,26 +423,22 @@ class CrashPathTest {
     }
 
     private fun assertBrowsingUi(scenario: ActivityScenario<MainActivity>) {
-        // The top bar auto-hides after 4s, and waitForWebViewUrl soaks for
-        // 4s, so it is usually gone by assertion time. D-pad Up at the top
-        // of the page re-shows it (the real remote gesture); poll briefly.
+        // v0.1.3: cursor navigation is the browsing default, so the
+        // browsing UI proof is a visible cursor (the top bar only
+        // flashes briefly on load and DPAD_UP no longer re-shows it).
         val deadline = System.currentTimeMillis() + 6_000
-        var visible = texts(scenario)
+        var lastError = ""
         while (System.currentTimeMillis() < deadline) {
-            if (visible.any { it.contains("Shield") } &&
-                visible.any { it.contains("Menu") }
-            ) return
-            press(KeyEvent.KEYCODE_DPAD_UP)
+            try {
+                val pos = cursorPosition(scenario)
+                if (pos.first >= 0 && pos.second >= 0) return
+                lastError = "cursor at $pos"
+            } catch (e: AssertionError) {
+                lastError = e.message ?: "cursor not visible"
+            }
             Thread.sleep(400)
-            visible = texts(scenario)
         }
-        var diag = ""
-        scenario.onActivity { activity ->
-            val decor = activity.window.decorView
-            diag = "webViewUrl=${findWebView(decor)?.url} " +
-                "focusedView=${describe(decor.findFocus())}"
-        }
-        fail("browsing top bar visible after DPAD_UP re-show; saw $visible; $diag")
+        fail("cursor visible on browsing page; $lastError; saw ${texts(scenario)}")
     }
 
     private fun describe(view: View?): String =

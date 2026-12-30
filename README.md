@@ -13,14 +13,18 @@ bookmarks, strong ad blocking, and video playback that doesn't buffer.
   the first launch blocks offline. Lists update weekly in the foreground.
   Per-site shield toggle in the menu (remembered per domain), global switch
   in Settings, blocked count shown per page.
-- **Video:** when a page loads an HLS/DASH/direct stream, Tela offers
-  "Play in player" and hands it to a native Media3 ExoPlayer with your
+- **Video:** when a page loads an HLS/DASH/direct stream and you press
+  play / click / go fullscreen, Tela automatically hands it to a native
+  Media3 ExoPlayer (the website player is not used) with your
   session cookies/headers — hardware decoding, a big tuned buffer
   (~30–75 s), hardware-codec-first track selection, 1080p cap by default,
   quality/audio/subtitle selection, resume positions. The web page is
   frozen during playback so nothing competes with the stream.
-- **Remote-first:** D-pad focus navigation, a virtual cursor mode
-  (long-press OK) for sites that need a pointer, media keys, menu key.
+- **Remote-first:** cursor (pointer) navigation by default on web
+  pages — hold a direction to accelerate, push to the edge to scroll —
+  with D-pad focus on the homepage and in YouTube's TV interface.
+  Designed for remotes with only D-pad+OK/Back/Home: **hold OK for the
+  menu**. YouTube home/watch opens the leanback youtube.com/tv UI.
 - **Light:** system WebView (Chromium, updated by Google), Kotlin + plain
   Views, one live tab in memory (other tabs hibernate as URL + title),
   per-ABI APKs. Budget: ≤ 50 MB per ABI (actual size ~3.5 MB).
@@ -42,7 +46,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.1.2-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.1.3-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.
@@ -51,13 +55,15 @@ bundled filter lists; after that it's cached and starts instantly.
 
 | Remote | Action |
 |---|---|
-| D-pad + OK | Move focus, open links |
-| Long-press OK (on a page) | Cursor mode (D-pad = pointer, OK = click, Back exits) |
-| Menu (or long-press Back) | Browser menu: shield, desktop site, bookmark, tabs, settings |
-| D-pad Up at top of page | Show the top bar |
+| D-pad (on a page) | Move cursor (hold = faster; edge = scroll page) |
+| OK | Click at cursor |
+| **Hold OK** | **Browser menu** (shield, player, cursor/focus, tabs, settings) |
 | Back | Page back → home → press again to exit |
-| Play/Pause, FF, RW | Control in-page video |
+| Settings gear / TV / mic (if delivered to the app) | Settings / menu / home search |
 | In player: OK / ◀ ▶ / ▲ | Play-pause / seek 10 s / quality-audio-subtitles |
+
+No Menu, channel or media keys are required. If your remote has them,
+channel +/− and FF/RW also page-scroll outside the player.
 
 ## Known limits (honest list)
 
@@ -74,6 +80,21 @@ bundled filter lists; after that it's cached and starts instantly.
   Desktop user-agent is the default; toggle per site in the menu.
 - A bad streaming server can still be slow — Tela drops quality early
   instead of buffering, but it can't give a random site Netflix's CDN.
+
+## Changelog
+
+- **0.1.3** — Cursor navigation is now the browsing default (continuous
+  hold-to-accelerate pointer, edge auto-scroll, hover events); D-pad Up
+  no longer opens the top strip. **Hold OK opens the menu** (remotes
+  without a Menu key). Streams auto-open in the native player on
+  play/click/fullscreen intent (toggle in menu/settings; backing out
+  never re-auto-opens). YouTube home/watch redirects to the leanback
+  youtube.com/tv interface (toggle in settings). New full-size
+  globe+compass browser icon and banner.
+- **0.1.2** — Page-load crash fix, ink/violet-blue identity, favicons,
+  predictive-back fix. Verified 3/3 on Firebase Test Lab.
+- **0.1.1** — UI redesign, bookmark tile-width fix.
+- **0.1.0** — First build: WebView shell, adblock-rust, ExoPlayer handoff.
 
 ## Build from source
 

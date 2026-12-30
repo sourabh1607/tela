@@ -40,6 +40,24 @@ class Store(context: Context) {
         get() = prefs.getInt(KEY_QUALITY_CAP, 1080)
         set(value) = prefs.edit().putInt(KEY_QUALITY_CAP, value).apply()
 
+    /** Cursor (pointer) navigation is the browsing default (v0.1.3):
+     *  D-pad focus traversal on desktop streaming sites was erratic and
+     *  often could not scroll at all. Homepage stays D-pad focus. */
+    var cursorByDefault: Boolean
+        get() = prefs.getBoolean(KEY_CURSOR_DEFAULT, true)
+        set(value) = prefs.edit().putBoolean(KEY_CURSOR_DEFAULT, value).apply()
+
+    /** Open sniffed streams in the native player automatically when the
+     *  user shows intent (video playing / click / fullscreen). */
+    var autoPlayer: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_PLAYER, true)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_PLAYER, value).apply()
+
+    /** Send youtube.com home/watch to the leanback youtube.com/tv UI. */
+    var youtubeTv: Boolean
+        get() = prefs.getBoolean(KEY_YOUTUBE_TV, true)
+        set(value) = prefs.edit().putBoolean(KEY_YOUTUBE_TV, value).apply()
+
     var diagnostics: Boolean
         get() = prefs.getBoolean(KEY_DIAGNOSTICS, false)
         set(value) = prefs.edit().putBoolean(KEY_DIAGNOSTICS, value).apply()
@@ -164,6 +182,9 @@ class Store(context: Context) {
         private const val KEY_DESKTOP_UA = "desktop_ua"
         private const val KEY_QUALITY_CAP = "quality_cap"
         private const val KEY_DIAGNOSTICS = "diagnostics"
+        private const val KEY_CURSOR_DEFAULT = "cursor_by_default"
+        private const val KEY_AUTO_PLAYER = "auto_player"
+        private const val KEY_YOUTUBE_TV = "youtube_tv"
         private const val KEY_FILTER_UPDATED = "filter_updated"
         private const val KEY_FILTER_RULES = "filter_rules"
         private const val KEY_SHIELD_OFF = "shield_off_sites"

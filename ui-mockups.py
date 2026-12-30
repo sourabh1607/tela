@@ -117,7 +117,7 @@ def home():
     card(img, x0 + 2 * (cw2 + gap), y0 + ch + gap, cw2, ch,
          "Add", "new bookmark", (35, 44, 71), (27, 35, 64), add=True)
     x = 560
-    for k, a in [("Menu", "browser menu"), ("OK hold", "cursor mode"), ("Back", "go back")]:
+    for k, a in [("OK hold", "menu"), ("D-pad", "cursor"), ("Back", "go back")]:
         x += key_chip(d, x, 1012, k, a)
     img.convert("RGB").save(OUT / "tela-ui-home.png")
 

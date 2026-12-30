@@ -369,3 +369,76 @@ with cross-route duplicate delivery within 500 ms dropped and
 same-route long-press repeats preserved. CrashPathTest now asserts
 panel closed + activity alive after Back. Rebuilt matched set, version
 stays 0.1.2/code 3.
+
+### v0.1.3 (30 Dec 2026) — navigation overhaul + auto player + browser icon
+
+Sourabh's on-TV verdict on v0.1.2: works, but (1) the website player
+lags — native HLS player must be the default, (2) navigation on
+streaming sites (YouTube, 7movies.mn) is bad: scroll down erratic,
+scroll up opens the top strip, (3) icon must be full-size and look
+like a browser, not a video player. His Motorola remote (photo,
+30 Dec) has only power/input/profile/mic/gear, D-pad+OK, Back, Home,
+TV/guide, volume, Netflix/YouTube/blue/red hotkeys — **no Menu, no
+channel +/-, no media keys**. Everything below is designed for that
+remote; volume/Home/power/hotkeys are never hijacked.
+
+- **Cursor navigation is the browsing default** (Store
+  `cursorByDefault`, default on; homepage stays D-pad focus).
+  Continuous handler-driven motion (~60 fps frames, speed ramps
+  ~300→1260 dp/s the longer a direction is held), generous 90 dp
+  edge zone with smooth proportional page scroll, hover mouse-move
+  events dispatched to the page, OK clicks at the cursor (on release,
+  so long-press doesn't click through), cursor visible immediately
+  centre-ish on page load. Back is page-back again (no longer exits
+  cursor mode).
+- **DPAD_UP top-strip reveal removed entirely.** Top bar flashes
+  briefly on page load then hides; scroll up only scrolls up.
+  **Hold OK opens the browser menu** (hint chip on page load: "Hold
+  OK for menu · Back to go back"); cursor/focus toggle lives in the
+  menu and persists globally. Gear (KEYCODE_SETTINGS) → settings,
+  TV/guide/input → menu, mic/search/assist → home search, if the
+  system delivers them. Channel/FF/RW page-scroll remains as a bonus
+  for other remotes; D-pad edge scroll is the real path.
+- **YouTube → leanback:** youtube.com/www/m home and
+  watch/shorts/live/embed redirect to youtube.com/tv
+  (`#/watch/video/<id>`), TV user-agent so leanback is actually
+  served, D-pad focus mode there (no cursor), Settings toggle
+  "YouTube TV interface" default on. Account/studio/feed/results
+  pass through; /tv never loops. URL mapping unit-tested.
+- **Auto native player** (Store `autoPlayer`, default on; menu +
+  settings toggle "Auto-play in Tela player"): sniffed HLS/DASH/file
+  candidate + intent (injected <video> play observer incl.
+  same-origin iframes best-effort, OK/cursor click within 20 s, or
+  fullscreen request) → native player after ~1.2 s debounce, web
+  video paused first. Guards: once per page per candidate, backing
+  out dismisses that candidate for the page, never while panel open
+  / homepage / player active, sniff alone never opens (ads/previews).
+  Fullscreen request with a candidate goes native instead of web
+  fullscreen. Decision is a pure function (`AutoPlayerPolicy`),
+  unit-tested. YouTube MSE has no sniffable manifest — stays web
+  (leanback UI is the fix there), chip only when a candidate exists.
+- **Icon:** original full-bleed globe + compass needle + tick ring
+  (browser language, no play triangle), globe ~80% of canvas.
+  Adaptive foreground/background/monochrome vectors, legacy mipmap
+  PNGs + round icon, 640x360 banner with globe + wordmark.
+  `icon-gen.py` renders previews (`tela-icon.png` 1024,
+  `tela-banner.png`) and legacy/banner PNGs; vectors mirror it.
+  Visually QA'd from the rendered PNGs.
+- Page helpers injected on finish: focus outline, no tap flash,
+  overscroll, video observer. Ad blocking unchanged, on by default.
+- Tests: 17 JVM unit tests pass via JUnitCore (6 Urls + 4
+  ShieldPolicy + 7 new NavigationPolicy: YouTube mapping,
+  auto-player intent/guards). CrashPathTest now 4 tests: previous 3
+  adjusted for cursor default + new navigation test (cursor visible,
+  top bar auto-hides, DPAD_UP neither reveals it nor steals focus,
+  cursor moves, long-press OK opens menu). Test Lab can prove
+  homepage/page-load/panel/cursor/long-press on a virtual Arm phone;
+  it cannot prove real streaming sites (7movies-class), YouTube
+  leanback sign-in/playback, auto-player against real manifests, or
+  remote feel on the Motorola — those need Sourabh's TV.
+- APKs: arm64-v8a **5,487,131 bytes**, armeabi-v7a **5,348,433
+  bytes**, androidTest **657,401 bytes**, versionCode 4 /
+  versionName 0.1.3, same signing cert (installs over v0.1.2),
+  dontobfuscate/keep rules unchanged. aapt/apksigner/dex
+  spot-checks pass (Lambda, Lifecycle$State, MainActivity,
+  AutoPlayerPolicy, bridge methods, CrashPathTest + new test).
