@@ -40,7 +40,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.1.0-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.1.1-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.

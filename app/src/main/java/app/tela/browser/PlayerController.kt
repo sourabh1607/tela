@@ -2,7 +2,12 @@ package app.tela.browser
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.media.MediaCodecList
 import android.os.Build
 import android.os.Handler
@@ -13,6 +18,7 @@ import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.C
@@ -72,46 +78,143 @@ class PlayerController(
         )
     }
 
+    private fun dp(value: Int): Int =
+        (value * context.resources.displayMetrics.density).toInt()
+
+    private fun rounded(fill: Int, radius: Int = 999): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(radius).toFloat()
+            setColor(fill)
+        }
+
     private val titleView = TextView(context).apply {
         setTextColor(Color.WHITE)
-        textSize = 20f
-        setPadding(48, 32, 48, 8)
+        textSize = 24f
+        typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+        setSingleLine(true)
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
-    private val seekBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+    private val qualityBadge = TextView(context).apply {
+        text = "Auto"
+        setTextColor(0xFF1A0E06.toInt())
+        textSize = 13f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        background = rounded(0xFFFF7A45.toInt())
+        setPadding(dp(12), dp(4), dp(12), dp(4))
+    }
+    private val seekBar = SeekBar(context).apply {
+        isFocusable = false
+        isClickable = false
+        splitTrack = false
         max = 1000
+        val track = rounded(0x59FFFFFF, radius = 999)
+        val progress = ClipDrawable(
+            rounded(0xFFFF7A45.toInt(), radius = 999),
+            Gravity.START,
+            ClipDrawable.HORIZONTAL
+        )
+        progressDrawable = LayerDrawable(arrayOf(track, progress)).apply {
+            setId(0, android.R.id.background)
+            setId(1, android.R.id.progress)
+        }
+        thumb = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(0xFFFF7A45.toInt())
+            setStroke(dp(2), Color.WHITE)
+            setSize(dp(16), dp(16))
+        }
+        thumbOffset = dp(8)
         layoutParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 10
-        ).apply { setMargins(48, 8, 48, 8) }
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(16)
+        ).apply { setMargins(0, dp(14), 0, dp(6)) }
     }
     private val timeView = TextView(context).apply {
         setTextColor(0xFFC7D0D9.toInt())
         textSize = 15f
-        setPadding(48, 4, 48, 4)
+        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
-    private val hintView = TextView(context).apply {
-        setTextColor(0xFF8A97A5.toInt())
+    private val bufferingView = TextView(context).apply {
+        text = "Buffering…"
+        setTextColor(0xFFFFC9A8.toInt())
         textSize = 13f
-        text = "OK play/pause   ◀ ▶ seek 10s   ▲ quality / audio / subtitles   Back exit"
-        setPadding(48, 4, 48, 28)
+        background = rounded(0xFF3A2415.toInt())
+        setPadding(dp(12), dp(4), dp(12), dp(4))
+        visibility = View.GONE
     }
+    private fun hintChip(key: String, action: String): LinearLayout =
+        LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(context).apply {
+                text = key
+                setTextColor(0xFFE6ECF2.toInt())
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(8).toFloat()
+                    setColor(0xFF1D2A38.toInt())
+                    setStroke(dp(1), 0xFF33465C.toInt())
+                }
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+            })
+            addView(TextView(context).apply {
+                text = action
+                setTextColor(0xFF8A97A5.toInt())
+                textSize = 13f
+                setPadding(dp(8), 0, dp(20), 0)
+            })
+        }
     private val diagnosticsView = TextView(context).apply {
         setTextColor(0xFF7EE2A0.toInt())
         textSize = 13f
-        setPadding(48, 24, 48, 8)
+        background = rounded(0xB30B0F14.toInt(), radius = 12)
+        setPadding(dp(14), dp(8), dp(14), dp(8))
+        visibility = View.GONE
+    }
+    private val bufferingSpinner = ProgressBar(context).apply {
+        indeterminateTintList = ColorStateList.valueOf(0xFFFF7A45.toInt())
+        layoutParams = FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER)
         visibility = View.GONE
     }
     private val overlay = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
-        setBackgroundColor(0xB3000000.toInt())
+        background = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(0x00000000, 0x99000000.toInt(), 0xE6000000.toInt())
+        )
+        setPadding(dp(48), dp(56), dp(48), dp(30))
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.BOTTOM
         )
-        addView(titleView)
+        val titleRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(titleView)
+            addView(qualityBadge)
+        }
+        val timeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(timeView)
+            addView(bufferingView)
+        }
+        val hints = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(14), 0, 0)
+            addView(hintChip("OK", "play / pause"))
+            addView(hintChip("◀ ▶", "seek 10s"))
+            addView(hintChip("▲", "quality · audio · subtitles"))
+            addView(hintChip("Back", "exit"))
+        }
+        addView(titleRow)
         addView(seekBar)
-        addView(timeView)
-        addView(hintView)
+        addView(timeRow)
+        addView(hints)
     }
 
     private val tick = object : Runnable {
@@ -126,13 +229,14 @@ class PlayerController(
 
     init {
         container.addView(playerView)
+        container.addView(bufferingSpinner)
         container.addView(
             diagnosticsView,
             FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START
-            )
+            ).apply { setMargins(dp(28), dp(24), 0, 0) }
         )
         container.addView(overlay)
         container.visibility = View.GONE
@@ -200,6 +304,7 @@ class PlayerController(
             store.saveResumePosition(candidate.url, toSave)
         }
         playerView.player = null
+        bufferingSpinner.visibility = View.GONE
         exoPlayer.release()
         player = null
         current = null
@@ -368,13 +473,18 @@ class PlayerController(
         val exoPlayer = player ?: return
         val position = exoPlayer.currentPosition
         val duration = exoPlayer.duration
+        val buffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+        bufferingView.visibility = if (buffering) View.VISIBLE else View.GONE
+        bufferingSpinner.visibility = if (buffering) View.VISIBLE else View.GONE
+        val height = exoPlayer.videoFormat?.height ?: 0
+        qualityBadge.text = if (height > 0) "${height}p" else "Auto"
         if (duration > 0) {
             seekBar.progress = (position * 1000 / duration).toInt()
-            timeView.text = "${formatTime(position)} / ${formatTime(duration)}" +
-                if (exoPlayer.playbackState == Player.STATE_BUFFERING) "   buffering…" else ""
+            timeView.text = "${formatTime(position)}  /  ${formatTime(duration)}" +
+                "   ·   ${formatTime(duration - position)} left"
         } else {
             seekBar.progress = 0
-            timeView.text = formatTime(position) + "   live"
+            timeView.text = formatTime(position) + "   ·   live"
         }
         if (store.diagnostics) {
             val format = exoPlayer.videoFormat
