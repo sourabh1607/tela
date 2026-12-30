@@ -479,3 +479,53 @@ navigation/popup policy, request typing); instrumentation +1
 (adBlockingAndPopupDenialActuallyWork: doubleclick script + popads
 window.open on example.com, menu must report blocked>=1 and
 popups>=1, still on example.com). Parent runs Test Lab before install.
+
+
+### v0.2.0 (30 Dec 2026) — phone support + WireGuard VPN
+
+Sourabh confirmed v0.1.4 "works perfectly" on TV and asked for a phone
+version with needed features + "free vpns". Same app/codebase,
+form-factor adaptive via FormFactor (UiModeManager TV mode or leanback
+feature = TV; everything else = phone, so a phone can never get the
+remote-only UI and the Motorola keeps v0.1.4 behaviour). Manifest:
+leanback/touchscreen optional, orientation set at runtime (TV landscape
+lock, phone free), VIEW/BROWSABLE already present for default-browser.
+
+Phone: always-visible address bar (lock/private state, reload) + bottom
+toolbar (back/forward/tabs/shield/menu), pull-to-refresh (observed
+gesture, no SwipeRefreshLayout dep), swipe toolbar to switch tabs,
+bottom-sheet menu (new/private tab, bookmarks, history, downloads,
+find-in-page, share, desktop toggle, text size 85-130%), homepage
+phone-sized (compact bookmark tiles), mobile UA default, YouTube NOT
+redirected to /tv, cursor never on phone, auto native player still on
+with touch controls (tap pause, double-tap sides seek, swipe
+brightness/volume, fullscreen/rotate button, seekable bar). History
+local-only capped 300, clearable; private tab = no history + no disk
+cache (cookies shared, WebView limit, stated in UI). Downloads list
+from DownloadManager ids Tela started. Effective defaults: explicit
+user toggle wins, else form-factor default (Store nullable getters).
+
+VPN, honest engineering: no trustworthy embeddable free fleet exists
+and free-VPN SDKs sell data, so none bundled. Real WireGuard client
+via official com.wireguard.android:tunnel 1.0.20260102 (Apache-2.0,
+minSdk 24, both ABIs, ~3.4 MB native/ABI): import .conf (file picker +
+paste, validated by Config.parse before saving, private key in
+app-private file), connect/disconnect via VpnService consent,
+always-on/kill-switch guidance + VPN settings intent. Providers ranked
+for geo/streaming in Settings + README: 1) Windscribe Free (choose
+country US/UK/CA/DE/NL/FR/CH/NO/RO/HK, 10 GB/mo with email, best free
+streaming unblocking; import WG config if plan allows), 2) Proton Free
+(unlimited, audited no-logs, random country from ~10, 1 device,
+streaming not guaranteed), 3) RiseupVPN/Calyx (nonprofit open-source,
+no account/cap, no country choice, not for streaming). Self-hosted WG
+on cheap/free VPS noted as most reliable. System VPN covers Tela;
+Android one VPN at a time. DoH: WebView exposes no DoH setting, so
+Private DNS (DoT) guidance + settings intent; WG config DNS applies in
+tunnel. Ad blocking unaffected (in-app, pre-tunnel).
+
+Tests: +9 JVM unit tests (form-factor detection/defaults, history
+policy, WG config parse/summary/no-key-leak, tunnel-name sanitising,
+provider ranking); instrumentation now 6 (existing 5 made
+form-factor-conditional — cursor assertions only on TV, phone chrome
+assertions on phone — plus phoneChromeMenuAndTabsSmoke). Parent runs
+Test Lab before install; repo publish waits for that pass.

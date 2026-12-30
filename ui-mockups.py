@@ -243,6 +243,120 @@ def browsing_base():
            font=F("inter_medium.ttf", 40), fill=(190, 200, 215))
     return img
 
+
+
+# ---- Phone mockups (v0.2.0, 1080x2400) ------------------------------------
+PW, PH = 1080, 2400
+
+def phone_bg():
+    img = Image.new("RGB", (PW, PH))
+    px = img.load()
+    for y in range(PH):
+        for x in range(0, PW, 4):
+            c = lerp(INK1, INK2, (x / PW + y / PH) / 2)
+            for dx in range(4): px[x + dx, y] = c
+    img = img.convert("RGBA")
+    glow = Image.new("RGBA", (PW, PH), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    gd.ellipse([PW - 500, -350, PW + 250, 450], fill=(139, 124, 255, 42))
+    gd.ellipse([-350, PH - 500, 450, PH + 300], fill=(56, 189, 248, 30))
+    return Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(120)))
+
+def phone_home():
+    img = phone_bg(); d = ImageDraw.Draw(img)
+    d.text((56, 70), "Tela", font=F("inter_regular.ttf", 72), fill=IVORY)
+    d.text((56 + d.textlength("Tela", font=F("inter_regular.ttf", 72)), 70),
+           ".", font=F("inter_regular.ttf", 72), fill=BLUE)
+    pill(d, PW - 470, 84, "Shield on", (20, 48, 31), GREEN, 34)
+    d.text((PW - 110, 78), "☰", font=F("inter_medium.ttf", 56), fill=IVORY)
+    head = "What do you want\nto browse?"
+    d.multiline_text((PW // 2, 330), head, font=F("inter_regular.ttf", 74),
+                     fill=(255, 255, 255), anchor="ma", align="center", spacing=12)
+    rr(d, [56, 620, PW - 56, 760], 70, CARD, LINE, 2)
+    d.text((110, 662), "Search Google or type an address",
+           font=F("inter_regular.ttf", 42), fill=MUTED)
+    d.text((56, 850), "BOOKMARKS", font=F("inter_medium.ttf", 34), fill=MUTED)
+    tiles = BOOKMARKS + [("Add", "", (35, 44, 71), (27, 35, 64))]
+    tw = (PW - 112 - 3 * 24) // 4
+    for i, (title, domain, c1, c2) in enumerate(tiles):
+        x = 56 + (i % 4) * (tw + 24); y = 930 + (i // 4) * 330
+        rr(d, [x, y, x + tw, y + 300], 40, CARD, LINE, 2)
+        well = 130; wx, wy = x + (tw - well) // 2, y + 42
+        grad = Image.new("RGB", (well, well)); gp = grad.load()
+        for yy in range(well):
+            for xx in range(well): gp[xx, yy] = lerp(c1, c2, (xx + yy) / (2 * well))
+        mask = Image.new("L", (well, well), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, well, well], radius=36, fill=255)
+        img.paste(grad, (wx, wy), mask)
+        d = ImageDraw.Draw(img)
+        letter = "+" if title == "Add" else title[0]
+        d.text((wx + well // 2, wy + well // 2), letter,
+               font=F("inter_medium.ttf", 62), fill=(255, 255, 255), anchor="mm")
+        d.text((x + tw // 2, y + 235), title, font=F("inter_medium.ttf", 38),
+               fill=IVORY, anchor="ma")
+    img.convert("RGB").save(OUT / "tela-phone-home.png")
+
+def phone_browser():
+    img = Image.new("RGB", (PW, PH), (13, 17, 26)).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    # address bar
+    d.rectangle([0, 0, PW, 170], fill=(18, 24, 38))
+    d.text((44, 58), "🔒", font=F("inter_regular.ttf", 44), fill=IVORY)
+    rr(d, [130, 34, PW - 150, 136], 51, CARD_F, LINE, 2)
+    d.text((176, 60), "en.wikipedia.org", font=F("inter_regular.ttf", 44), fill=(203, 213, 225))
+    d.text((PW - 104, 52), "⟳", font=F("inter_medium.ttf", 56), fill=IVORY)
+    # page
+    rr(d, [56, 250, PW - 56, 1050], 28, (8, 10, 16))
+    d.text((PW // 2, 600), "▶", font=F("inter_medium.ttf", 130), fill=VIOLET, anchor="mm")
+    d.text((56, 1120), "A video page on the open web",
+           font=F("inter_medium.ttf", 52), fill=(220, 228, 240))
+    for i, w in enumerate([900, 840, 880, 620]):
+        rr(d, [56, 1240 + i * 84, 56 + w, 1276 + i * 84], 18, (35, 44, 71))
+    pill(d, PW // 2 - 300, PH - 430, "▶  Play in player · HLS", VIOLET, (255, 255, 255), 40)
+    # bottom toolbar
+    d.rectangle([0, PH - 190, PW, PH], fill=(18, 24, 38))
+    labels = ["‹", "›", "▦ 3", "🛡", "☰"]
+    for i, label in enumerate(labels):
+        cx = PW * (i + 0.5) / 5
+        col = GREEN if label == "🛡" else IVORY
+        d.text((cx, PH - 128), label, font=F("inter_medium.ttf", 58),
+               fill=col, anchor="ma")
+    img.convert("RGB").save(OUT / "tela-phone-browser.png")
+
+def phone_menu():
+    img = phone_browser_base(); d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, PW, PH], fill=(0, 0, 0, 150))
+    top = 620
+    rr(d, [0, top, PW, PH + 60], 56, (13, 18, 32), (38, 49, 87), 2)
+    d.text((64, top + 56), "Example Domain", font=F("inter_regular.ttf", 58), fill=(255, 255, 255))
+    d.text((64, top + 140), "example.com · 12 blocked · 3 popups blocked",
+           font=F("inter_regular.ttf", 36), fill=MUTED)
+    rows = [("Shield for example.com", "On"), ("Desktop site", "Off"),
+            ("Bookmark this page", None), ("+ New private tab", None),
+            ("History", None), ("Downloads", None), ("Find in page", None),
+            ("Share…", None), ("Tabs", "3"), ("VPN (WireGuard)", "Off"),
+            ("Settings", None)]
+    y = top + 240
+    for label, value in rows:
+        rr(d, [48, y, PW - 48, y + 128], 32, (20, 27, 46))
+        d.text((92, y + 38), label, font=F("inter_regular.ttf", 46), fill=IVORY)
+        if value:
+            vf, vc = ((20, 48, 31), GREEN) if value == "On" else ((27, 35, 64), (203, 213, 225))
+            f = F("inter_medium.ttf", 38)
+            w = d.textlength(value, font=f) + 52
+            pill(d, PW - 48 - w - 30, y + 36, value, vf, vc, 38)
+        y += 152
+    img.convert("RGB").save(OUT / "tela-phone-menu.png")
+
+def phone_browser_base():
+    img = Image.new("RGB", (PW, PH), (13, 17, 26)).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, PW, 170], fill=(18, 24, 38))
+    rr(d, [56, 250, PW - 56, 1050], 28, (8, 10, 16))
+    d.rectangle([0, PH - 190, PW, PH], fill=(18, 24, 38))
+    return img
+
 if __name__ == "__main__":
     home(); browsing(); player(); panel()
+    phone_home(); phone_browser(); phone_menu()
     print("mockups written to", OUT)

@@ -45,3 +45,7 @@
 # (observed 30 Dec 2026). Keep stdlib names intact; cost is well under
 # the 50 MB APK budget.
 -keep class kotlin.** { *; }
+
+# WireGuard tunnel library: JNI (libwg-go) + VpnService declared in its
+# manifest by name; keep everything.
+-keep class com.wireguard.** { *; }

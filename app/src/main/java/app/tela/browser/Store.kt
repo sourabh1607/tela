@@ -7,6 +7,28 @@ import org.json.JSONObject
 
 data class Bookmark(val title: String, val url: String)
 
+data class HistoryEntry(val title: String, val url: String, val visitedAt: Long)
+
+/** Pure history list logic (unit-tested): newest first, no consecutive
+ *  duplicates, capped, about:/blank never recorded. */
+object HistoryPolicy {
+    const val MAX_ENTRIES = 300
+
+    fun record(
+        current: List<HistoryEntry>,
+        title: String,
+        url: String,
+        visitedAt: Long
+    ): List<HistoryEntry> {
+        if (url.isBlank() || url == "about:blank" || url.startsWith("about:")) {
+            return current
+        }
+        val entry = HistoryEntry(title.ifBlank { Urls.hostOf(url) }, url, visitedAt)
+        val rest = if (current.firstOrNull()?.url == url) current.drop(1) else current
+        return (listOf(entry) + rest).take(MAX_ENTRIES)
+    }
+}
+
 /**
  * All persistent state lives in one SharedPreferences file. No database, no
  * account, no sync — bookmarks, settings, per-site choices and resume
@@ -34,6 +56,29 @@ class Store(context: Context) {
     var desktopUaDefault: Boolean
         get() = prefs.getBoolean(KEY_DESKTOP_UA, true)
         set(value) = prefs.edit().putBoolean(KEY_DESKTOP_UA, value).apply()
+
+    /** Null until the user explicitly toggles it: the effective default
+     *  depends on form factor (desktop on TV, mobile on phone). */
+    val desktopUaDefaultOrNull: Boolean?
+        get() = if (prefs.contains(KEY_DESKTOP_UA)) desktopUaDefault else null
+
+    val cursorByDefaultOrNull: Boolean?
+        get() = if (prefs.contains(KEY_CURSOR_DEFAULT)) cursorByDefault else null
+
+    val youtubeTvOrNull: Boolean?
+        get() = if (prefs.contains(KEY_YOUTUBE_TV)) youtubeTv else null
+
+    /** Page text scaling, percent (WebView textZoom). */
+    var textZoom: Int
+        get() = prefs.getInt(KEY_TEXT_ZOOM, 100)
+        set(value) = prefs.edit().putInt(KEY_TEXT_ZOOM, value).apply()
+
+    /** Display name of the imported WireGuard config, if any. The config
+     *  itself (private key) lives in an app-private file, never in prefs
+     *  backups/logs. */
+    var vpnConfigName: String?
+        get() = prefs.getString(KEY_VPN_NAME, null)
+        set(value) = prefs.edit().putString(KEY_VPN_NAME, value).apply()
 
     /** Video quality cap in pixels of height; 0 means no cap. */
     var qualityCap: Int
@@ -168,11 +213,62 @@ class Store(context: Context) {
         prefs.edit().putString(KEY_RESUME, json.toString()).apply()
     }
 
+    // ---- History (local only, clearable; private tabs never record) ------
+
+    fun history(): List<HistoryEntry> {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val item = array.getJSONObject(i)
+                HistoryEntry(
+                    item.optString("title"),
+                    item.getString("url"),
+                    item.optLong("at")
+                )
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun recordHistory(title: String, url: String) {
+        val updated = HistoryPolicy.record(
+            history(), title, url, System.currentTimeMillis()
+        )
+        val array = JSONArray()
+        for (entry in updated) {
+            array.put(
+                JSONObject()
+                    .put("title", entry.title)
+                    .put("url", entry.url)
+                    .put("at", entry.visitedAt)
+            )
+        }
+        prefs.edit().putString(KEY_HISTORY, array.toString()).apply()
+    }
+
+    fun clearHistory() {
+        prefs.edit().remove(KEY_HISTORY).apply()
+    }
+
+    // ---- Downloads (ids of DownloadManager jobs Tela started) -------------
+
+    fun downloadIds(): List<Long> =
+        (prefs.getString(KEY_DOWNLOADS, "") ?: "")
+            .split(',').mapNotNull { it.toLongOrNull() }
+
+    fun addDownloadId(id: Long) {
+        val ids = (listOf(id) + downloadIds()).distinct().take(50)
+        prefs.edit().putString(KEY_DOWNLOADS, ids.joinToString(",")).apply()
+    }
+
     fun clearBrowsingChoices() {
         prefs.edit()
             .remove(KEY_SHIELD_OFF)
             .remove(KEY_MOBILE_UA)
             .remove(KEY_RESUME)
+            .remove(KEY_HISTORY)
             .apply()
     }
 
@@ -191,6 +287,10 @@ class Store(context: Context) {
         private const val KEY_MOBILE_UA = "mobile_ua_sites"
         private const val KEY_BOOKMARKS = "bookmarks"
         private const val KEY_RESUME = "resume_positions"
+        private const val KEY_HISTORY = "history"
+        private const val KEY_DOWNLOADS = "download_ids"
+        private const val KEY_TEXT_ZOOM = "text_zoom"
+        private const val KEY_VPN_NAME = "vpn_config_name"
 
         val DEFAULT_BOOKMARKS = listOf(
             Bookmark("YouTube", "https://www.youtube.com"),

@@ -1,10 +1,13 @@
 package app.tela.browser
 
+import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
+import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
@@ -13,7 +16,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -62,6 +67,7 @@ class PlayerController(
     private val context: Context,
     private val container: FrameLayout,
     private val store: Store,
+    private val isTv: Boolean = true,
     private val onExit: () -> Unit
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -90,7 +96,7 @@ class PlayerController(
 
     private val titleView = TextView(context).apply {
         setTextColor(Color.WHITE)
-        textSize = 24f
+        textSize = if (isTv) 24f else 18f
         typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         setSingleLine(true)
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -106,7 +112,7 @@ class PlayerController(
     }
     private val seekBar = SeekBar(context).apply {
         isFocusable = false
-        isClickable = false
+        isClickable = !isTv
         splitTrack = false
         max = 1000
         val track = rounded(0x59FFFFFF, radius = 999)
@@ -185,7 +191,8 @@ class PlayerController(
             GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(0x00000000, 0x99000000.toInt(), 0xE6000000.toInt())
         )
-        setPadding(dp(48), dp(56), dp(48), dp(30))
+        if (isTv) setPadding(dp(48), dp(56), dp(48), dp(30))
+        else setPadding(dp(20), dp(28), dp(20), dp(18))
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.WRAP_CONTENT,
@@ -206,10 +213,16 @@ class PlayerController(
         val hints = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(14), 0, 0)
-            addView(hintChip("OK", "play / pause"))
-            addView(hintChip("◀ ▶", "seek 10s"))
-            addView(hintChip("▲", "quality · audio · subtitles"))
-            addView(hintChip("Back", "exit"))
+            if (isTv) {
+                addView(hintChip("OK", "play / pause"))
+                addView(hintChip("◀ ▶", "seek 10s"))
+                addView(hintChip("▲", "quality · audio · subtitles"))
+                addView(hintChip("Back", "exit"))
+            } else {
+                addView(hintChip("Tap", "play / pause"))
+                addView(hintChip("Double-tap sides", "seek 10s"))
+                addView(hintChip("Swipe", "brightness · volume"))
+            }
         }
         addView(titleRow)
         addView(seekBar)
@@ -227,6 +240,146 @@ class PlayerController(
 
     val isActive: Boolean get() = player != null
 
+    private val fullscreenButton = TextView(context).apply {
+        text = "⛶ Fullscreen"
+        setTextColor(0xFFFFFFFF.toInt())
+        textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        background = rounded(0xFF8B7CFF.toInt())
+        setPadding(dp(16), dp(8), dp(16), dp(8))
+        contentDescription = "Fullscreen"
+        layoutParams = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply { setMargins(0, dp(18), dp(18), 0) }
+        visibility = View.GONE
+        setOnClickListener { toggleLandscape() }
+    }
+
+    private fun toggleLandscape() {
+        val activity = context as? Activity ?: return
+        activity.requestedOrientation =
+            if (activity.resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            ) {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            }
+        showOverlay()
+    }
+
+    /**
+     * Phone touch controls: tap = play/pause, double-tap left/right
+     * third = seek ∓10s, vertical swipe left half = brightness,
+     * right half = volume. TV ignores all of this (remote keys).
+     */
+    private fun installTouchControls() {
+        if (isTv) return
+        fullscreenButton.visibility = View.VISIBLE
+        seekBar.setOnSeekBarChangeListener(
+            object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(
+                    bar: SeekBar, progress: Int, fromUser: Boolean
+                ) {
+                    val exoPlayer = player ?: return
+                    if (fromUser && exoPlayer.duration > 0) {
+                        exoPlayer.seekTo(exoPlayer.duration * progress / 1000)
+                    }
+                }
+
+                override fun onStartTrackingTouch(bar: SeekBar) {
+                    handler.removeCallbacks(hideOverlay)
+                }
+
+                override fun onStopTrackingTouch(bar: SeekBar) {
+                    scheduleHideOverlay()
+                }
+            }
+        )
+        val audio = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        var swipeStartY = 0f
+        var swipeStartBrightness = -1f
+        var swipeStartVolume = -1
+        val detector = GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    val exoPlayer = player ?: return true
+                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    showOverlay()
+                    return true
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val exoPlayer = player ?: return true
+                    val third = container.width / 3f
+                    when {
+                        e.x < third -> exoPlayer.seekTo(
+                            (exoPlayer.currentPosition - 10_000).coerceAtLeast(0)
+                        )
+                        e.x > third * 2 -> {
+                            val target = exoPlayer.currentPosition + 10_000
+                            exoPlayer.seekTo(
+                                if (exoPlayer.duration > 0) {
+                                    minOf(target, exoPlayer.duration)
+                                } else target
+                            )
+                        }
+                        else -> if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                        } else exoPlayer.play()
+                    }
+                    showOverlay()
+                    return true
+                }
+            }
+        )
+        container.setOnTouchListener { _, event ->
+            detector.onTouchEvent(event)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    swipeStartY = event.y
+                    val activity = context as? Activity
+                    swipeStartBrightness =
+                        activity?.window?.attributes?.screenBrightness ?: -1f
+                    swipeStartVolume = audio?.getStreamVolume(
+                        AudioManager.STREAM_MUSIC
+                    ) ?: -1
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = swipeStartY - event.y
+                    if (kotlin.math.abs(dy) > dp(24) && container.height > 0) {
+                        val fraction = dy / container.height
+                        if (event.x < container.width / 2f) {
+                            val activity = context as? Activity
+                            if (activity != null) {
+                                val start = if (swipeStartBrightness < 0) {
+                                    0.5f
+                                } else swipeStartBrightness
+                                val attrs = activity.window.attributes
+                                attrs.screenBrightness =
+                                    (start + fraction).coerceIn(0.05f, 1f)
+                                activity.window.attributes = attrs
+                            }
+                        } else if (audio != null && swipeStartVolume >= 0) {
+                            val max = audio.getStreamMaxVolume(
+                                AudioManager.STREAM_MUSIC
+                            )
+                            val target = (swipeStartVolume +
+                                (fraction * max).toInt()).coerceIn(0, max)
+                            audio.setStreamVolume(
+                                AudioManager.STREAM_MUSIC, target, 0
+                            )
+                        }
+                    }
+                }
+            }
+            true
+        }
+    }
+
     init {
         container.addView(playerView)
         container.addView(bufferingSpinner)
@@ -239,6 +392,8 @@ class PlayerController(
             ).apply { setMargins(dp(28), dp(24), 0, 0) }
         )
         container.addView(overlay)
+        container.addView(fullscreenButton)
+        installTouchControls()
         UiFonts.apply(container)
         container.visibility = View.GONE
     }
@@ -280,6 +435,15 @@ class PlayerController(
     fun exit() {
         stop(savePosition = true)
         container.visibility = View.GONE
+        if (!isTv) {
+            (context as? Activity)?.let { activity ->
+                activity.requestedOrientation =
+                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val attrs = activity.window.attributes
+                attrs.screenBrightness = -1f
+                activity.window.attributes = attrs
+            }
+        }
         onExit()
     }
 

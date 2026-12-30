@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
@@ -18,6 +19,7 @@ import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.Settings
 import android.os.Handler
 import android.os.SystemClock
 import android.os.Looper
@@ -62,11 +64,14 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Tela — a minimal, remote-first Android TV browser.
+ * Tela — a minimal browser for Android TV and phone, one codebase.
  *
- * One Activity, plain Views. Homepage (search + bookmarks), WebView browsing
- * with Brave's adblock engine on by default, cursor navigation by default,
- * and native ExoPlayer handoff for sniffed streams.
+ * One Activity, plain Views, form-factor adaptive (FormFactor): TV gets
+ * the remote-first UI (cursor navigation, hold-OK menu, leanback
+ * YouTube), phone gets touch chrome (address bar + bottom toolbar,
+ * mobile UA, normal YouTube). Homepage (search + bookmarks), WebView
+ * browsing with Brave's adblock engine on by default, native ExoPlayer
+ * handoff for sniffed streams, WireGuard VPN client (imported .conf).
  */
 @OptIn(UnstableApi::class)
 class MainActivity : Activity() {
@@ -93,6 +98,12 @@ class MainActivity : Activity() {
     private lateinit var clockView: TextView
     private lateinit var panelContainer: FrameLayout
     private lateinit var panelCard: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var forwardButton: Button
+    private lateinit var reloadButton: Button
+    private lateinit var lockView: TextView
+    private lateinit var vpn: TelaVpn
+    private var isTv = true
     private lateinit var panelTitle: TextView
     private lateinit var panelSubtitle: TextView
     private lateinit var panelRows: LinearLayout
@@ -159,7 +170,11 @@ class MainActivity : Activity() {
     private var pendingOkDownAt = 0L
     private var errorDialogShownFor: String? = null
 
-    private data class Tab(var url: String, var title: String)
+    private data class Tab(
+        var url: String,
+        var title: String,
+        var incognito: Boolean = false
+    )
 
     private val tabs = mutableListOf(Tab("about:blank", "Home"))
     private var currentTab = 0
@@ -176,10 +191,20 @@ class MainActivity : Activity() {
         installCrashBreadcrumb()
         UiFonts.init(this)
         store = Store(this)
+        isTv = FormFactor.detect(this)
+        vpn = TelaVpn(this)
+        if (isTv) {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        } else {
+            // Phone: free rotation, status/navigation bars visible.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.statusBarColor = BG
+            window.navigationBarColor = BG
+        }
         buildUi()
         UiFonts.apply(root)
         setupWebView(webView)
-        player = PlayerController(this, playerContainer, store) {
+        player = PlayerController(this, playerContainer, store, isTv) {
             // Back from the native player: never auto-reopen this stream
             // on this page (the chip/menu manual path still works).
             lastPlayedCandidateUrl?.let { dismissedCandidates.add(it) }
@@ -193,7 +218,7 @@ class MainActivity : Activity() {
         rebuildBookmarks()
         showHome()
         handler.post(clockTick)
-        searchBox.requestFocus()
+        if (isTv) searchBox.requestFocus()
 
         registerBackCallback()
 
@@ -262,6 +287,21 @@ class MainActivity : Activity() {
     // ---- UI construction -----------------------------------------------------
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    // Effective defaults: explicit user choice wins; otherwise the
+    // form-factor default (TV: desktop UA/cursor/YouTube-TV; phone:
+    // mobile UA/touch/normal YouTube).
+    private fun desktopUaDefault(): Boolean =
+        store.desktopUaDefaultOrNull ?: FormFactor.defaults(isTv).desktopUaByDefault
+
+    private fun cursorDefault(): Boolean =
+        store.cursorByDefaultOrNull ?: FormFactor.defaults(isTv).cursorByDefault
+
+    private fun youtubeTvEnabled(): Boolean =
+        store.youtubeTvOrNull ?: FormFactor.defaults(isTv).youtubeTvByDefault
+
+    private val currentTabIncognito: Boolean
+        get() = tabs.getOrNull(currentTab)?.incognito == true
 
     // Design system: near-black blue, one warm accent, cards 16-18dp,
     // pills full-round, focus always = accent ring + slight scale.
@@ -371,7 +411,8 @@ class MainActivity : Activity() {
         // Homepage: top row, hero search, bookmarks, key hints. Nothing else.
         homeContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(64), dp(36), dp(64), dp(28))
+            if (isTv) setPadding(dp(64), dp(36), dp(64), dp(28))
+            else setPadding(dp(20), dp(18), dp(20), dp(16))
         }
         val topRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -380,7 +421,7 @@ class MainActivity : Activity() {
         val wordmark = TextView(this).apply {
             text = "Tela"
             setTextColor(0xFFF2F4F8.toInt())
-            textSize = 32f
+            textSize = if (isTv) 32f else 26f
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         }
         val wordmarkDot = TextView(this).apply {
@@ -403,21 +444,28 @@ class MainActivity : Activity() {
         )
         topRow.addView(homeShieldPill)
         topRow.addView(clockView)
+        if (!isTv) {
+            clockView.visibility = View.GONE
+            val homeMenu = barButton("☰") { showHomeMenu() }
+            homeMenu.contentDescription = "Menu"
+            topRow.addView(homeMenu)
+        }
 
         val heading = TextView(this).apply {
-            text = "What do you want to watch?"
+            text = if (isTv) "What do you want to watch?"
+                else "What do you want to browse?"
             setTextColor(Color.WHITE)
-            textSize = 36f
+            textSize = if (isTv) 36f else 26f
             gravity = Gravity.CENTER
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-            setPadding(0, dp(28), 0, dp(18))
+            setPadding(0, dp(if (isTv) 28 else 20), 0, dp(18))
         }
         searchBox = EditText(this).apply {
             contentDescription = "Search or address"
             hint = "Search Google or type an address"
             setHintTextColor(MUTED)
             setTextColor(Color.WHITE)
-            textSize = 20f
+            textSize = if (isTv) 20f else 17f
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_GO
             background = focusableBackground(radius = 999)
@@ -429,7 +477,9 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(110), 0, dp(110), 0) }
+            ).apply {
+                if (isTv) setMargins(dp(110), 0, dp(110), 0)
+            }
             elevation = dp(4).toFloat()
             focusScale(this, 1.02f)
             setOnEditorActionListener { _, actionId, _ ->
@@ -452,14 +502,18 @@ class MainActivity : Activity() {
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         }
         val bookmarksHint = TextView(this).apply {
-            text = "Long-press a card to remove"
+            text = if (isTv) "Long-press a card to remove"
+                else "Long-press to remove"
             setTextColor(0xFF64748B.toInt())
             textSize = 13f
         }
         bookmarksHeader.addView(bookmarksLabel)
         bookmarksHeader.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         bookmarksHeader.addView(bookmarksHint)
-        bookmarksGrid = GridLayout(this).apply { columnCount = 4 }
+        bookmarksGrid = GridLayout(this).apply {
+            columnCount = 4
+            alignmentMode = GridLayout.ALIGN_BOUNDS
+        }
         val bookmarksScroll = ScrollView(this).apply {
             addView(bookmarksGrid)
             isVerticalScrollBarEnabled = false
@@ -473,9 +527,13 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             setPadding(0, dp(14), 0, 0)
-            addView(keyChip("Menu", "browser menu"))
-            addView(keyChip("OK hold", "menu"))
-            addView(keyChip("Back", "go back"))
+            if (isTv) {
+                addView(keyChip("Menu", "browser menu"))
+                addView(keyChip("OK hold", "menu"))
+                addView(keyChip("Back", "go back"))
+            } else {
+                visibility = View.GONE
+            }
         }
         homeContainer.addView(topRow)
         homeContainer.addView(heading)
@@ -501,8 +559,21 @@ class MainActivity : Activity() {
                 Gravity.TOP
             ).apply { setMargins(dp(28), dp(20), dp(28), 0) }
         }
-        val backButton = barButton("‹ Back") {
+        val backButton = barButton(if (isTv) "‹ Back" else "‹") {
             if (webView.canGoBack()) webView.goBack() else showHome()
+        }
+        backButton.contentDescription = "Back"
+        forwardButton = barButton("›") {
+            if (webView.canGoForward()) webView.goForward()
+        }
+        forwardButton.contentDescription = "Forward"
+        reloadButton = barButton("⟳") { webView.reload() }
+        reloadButton.contentDescription = "Reload"
+        lockView = TextView(this).apply {
+            text = "🔒"
+            textSize = 14f
+            setPadding(dp(10), 0, dp(2), 0)
+            contentDescription = "Secure connection"
         }
         addressView = TextView(this).apply {
             setTextColor(0xFFCBD5E1.toInt())
@@ -518,14 +589,63 @@ class MainActivity : Activity() {
             setOnClickListener { showAddressDialog() }
         }
         shieldButton = barButton("Shield: On") { toggleShieldForCurrentSite() }
+        shieldButton.contentDescription = "Shield"
         tabsButton = barButton("Tabs") { showTabsDialog() }
-        val menuButton = barButton("☰ Menu") { showBrowserMenu() }
-        topBar.addView(backButton)
-        topBar.addView(addressView)
-        topBar.addView(shieldButton)
-        topBar.addView(tabsButton)
-        topBar.addView(menuButton)
+        tabsButton.contentDescription = "Tabs"
+        val menuButton = barButton(if (isTv) "☰ Menu" else "☰") {
+            showBrowserMenu()
+        }
+        menuButton.contentDescription = "Menu"
+        bottomBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xF2121826.toInt(), 0xFF26314F.toInt(),
+                radius = 0, strokeWidth = 1)
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            )
+            visibility = View.GONE
+        }
+        if (isTv) {
+            topBar.addView(backButton)
+            topBar.addView(addressView)
+            topBar.addView(shieldButton)
+            topBar.addView(tabsButton)
+            topBar.addView(menuButton)
+        } else {
+            // Phone chrome: address bar on top (lock + address +
+            // reload), thumb toolbar at the bottom (back, forward,
+            // tabs, shield, menu). Always visible — no auto-hide,
+            // no cursor, no hold-OK tricks needed.
+            topBar.background = rounded(0xF2121826.toInt(), 0xFF26314F.toInt(),
+                radius = 0, strokeWidth = 1)
+            topBar.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+            topBar.setPadding(dp(8), dp(6), dp(8), dp(6))
+            addressView.textSize = 15f
+            topBar.addView(lockView)
+            topBar.addView(addressView)
+            topBar.addView(reloadButton)
+            for (button in listOf(backButton, forwardButton, tabsButton,
+                shieldButton, menuButton)) {
+                button.layoutParams = LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+                ).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) }
+                button.textSize = 16f
+                button.setPadding(dp(6), dp(10), dp(6), dp(10))
+                bottomBar.addView(button)
+            }
+            bottomBar.visibility = View.VISIBLE
+            installTabSwipe(bottomBar)
+        }
         browserContainer.addView(topBar)
+        browserContainer.addView(bottomBar)
 
         progressBar = ProgressBar(
             this, null, android.R.attr.progressBarStyleHorizontal
@@ -560,7 +680,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            ).apply { bottomMargin = dp(40) }
+            ).apply { bottomMargin = dp(if (isTv) 40 else 84) }
             visibility = View.GONE
             focusScale(this, 1.06f)
             setOnClickListener { playStreamInPlayer() }
@@ -620,11 +740,21 @@ class MainActivity : Activity() {
             }
             elevation = dp(24).toFloat()
             setPadding(dp(30), dp(32), dp(30), dp(24))
-            layoutParams = FrameLayout.LayoutParams(
-                dp(440),
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.END
-            )
+            layoutParams = if (isTv) {
+                FrameLayout.LayoutParams(
+                    dp(440),
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.END
+                )
+            } else {
+                // Phone: bottom sheet, thumb-reachable.
+                setPadding(dp(20), dp(20), dp(20), dp(14))
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (resources.displayMetrics.heightPixels * 0.78f).toInt(),
+                    Gravity.BOTTOM
+                )
+            }
         }
         panelTitle = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -649,8 +779,12 @@ class MainActivity : Activity() {
         val panelHint = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(16), 0, 0)
-            addView(keyChip("Back", "close"))
-            addView(keyChip("D-pad + OK", "choose"))
+            if (isTv) {
+                addView(keyChip("Back", "close"))
+                addView(keyChip("D-pad + OK", "choose"))
+            } else {
+                visibility = View.GONE
+            }
         }
         panelCard.addView(panelTitle)
         panelCard.addView(panelSubtitle)
@@ -733,7 +867,7 @@ class MainActivity : Activity() {
         homeContainer.visibility = View.VISIBLE
         rebuildBookmarks()
         updateHomeStatus()
-        searchBox.requestFocus()
+        if (isTv) searchBox.requestFocus()
     }
 
     private val clockTick = object : Runnable {
@@ -771,21 +905,34 @@ class MainActivity : Activity() {
     }
 
     private fun tileLayout(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
         isFocusable = true
         background = focusableBackground(radius = 20)
         elevation = dp(2).toFloat()
-        setPadding(dp(20), dp(18), dp(20), dp(18))
-        layoutParams = GridLayout.LayoutParams().apply {
-            // 4 wide cinematic cards, fitted inside the homepage padding at
-            // any TV density (a 1080p TV is ~960dp wide).
-            val widthDp = resources.displayMetrics.widthPixels /
-                resources.displayMetrics.density
-            val tileDp = ((widthDp - 128 - 64) / 4).toInt().coerceIn(150, 280)
-            width = dp(tileDp)
-            height = dp(104)
-            setMargins(dp(8), dp(8), dp(8), dp(8))
+        val widthDp = resources.displayMetrics.widthPixels /
+            resources.displayMetrics.density
+        if (isTv) {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(18))
+            layoutParams = GridLayout.LayoutParams().apply {
+                // 4 wide cinematic cards, fitted inside the homepage
+                // padding at any TV density (1080p TV is ~960dp wide).
+                val tileDp = ((widthDp - 128 - 64) / 4).toInt().coerceIn(150, 280)
+                width = dp(tileDp)
+                height = dp(104)
+                setMargins(dp(8), dp(8), dp(8), dp(8))
+            }
+        } else {
+            // Phone: compact vertical tiles, 4 across, thumb-sized.
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(14), dp(6), dp(12))
+            layoutParams = GridLayout.LayoutParams().apply {
+                val tileDp = ((widthDp - 40 - 32) / 4).toInt().coerceIn(64, 110)
+                width = dp(tileDp)
+                height = dp(104)
+                setMargins(dp(4), dp(4), dp(4), dp(4))
+            }
         }
         focusScale(this, 1.04f)
     }
@@ -850,12 +997,28 @@ class MainActivity : Activity() {
         ]
         val well = iconWell(bookmark.title.take(1).uppercase(), colors)
         tile.addView(well)
-        tile.addView(
-            cardTexts(
-                bookmark.title,
-                Urls.hostOf(bookmark.url).removePrefix("www.")
+        if (isTv) {
+            tile.addView(
+                cardTexts(
+                    bookmark.title,
+                    Urls.hostOf(bookmark.url).removePrefix("www.")
+                )
             )
-        )
+        } else {
+            tile.addView(TextView(this).apply {
+                text = bookmark.title
+                setTextColor(0xFFF2F4F8.toInt())
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(dp(2), dp(8), dp(2), 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            })
+        }
         tile.contentDescription = "Bookmark ${bookmark.title}"
         Favicons.load(this, Urls.hostOf(bookmark.url), well.tag as ImageView)
         tile.setOnClickListener { openUrl(bookmark.url) }
@@ -898,7 +1061,18 @@ class MainActivity : Activity() {
         }
         val well = iconWell("+", intArrayOf(0xFF232C47.toInt(), 0xFF1B2340.toInt()))
         tile.addView(well)
-        tile.addView(cardTexts("Add", "new bookmark"))
+        if (isTv) {
+            tile.addView(cardTexts("Add", "new bookmark"))
+        } else {
+            tile.addView(TextView(this).apply {
+                text = "Add"
+                setTextColor(MUTED)
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(8), dp(2), 0)
+            })
+        }
+        tile.contentDescription = "Add bookmark"
         tile.setOnClickListener { showAddBookmarkDialog() }
         return tile
     }
@@ -923,8 +1097,9 @@ class MainActivity : Activity() {
     // ---- Browsing ----------------------------------------------------------------
 
     private fun openUrl(rawUrl: String) {
-        // YouTube home/watch -> leanback TV interface (remote-built).
-        val url = if (store.youtubeTv) {
+        // YouTube home/watch -> leanback TV interface on TV only
+        // (remote-built; on phone the normal mobile site is right).
+        val url = if (youtubeTvEnabled()) {
             Urls.youTubeTvRedirect(rawUrl) ?: rawUrl
         } else rawUrl
         browsing = true
@@ -934,10 +1109,17 @@ class MainActivity : Activity() {
         currentPageTitle = ""
         tabs[currentTab].url = url
         applyUserAgentFor(url)
+        // Private tab: no disk cache. (Cookies are still shared —
+        // WebView has no per-tab cookie jar; stated in the UI.)
+        webView.settings.cacheMode = if (currentTabIncognito) {
+            WebSettings.LOAD_NO_CACHE
+        } else {
+            WebSettings.LOAD_DEFAULT
+        }
         webView.loadUrl(url)
         showTopBar()
         showHintChip()
-        webView.requestFocus()
+        if (isTv) webView.requestFocus()
         applyNavigationModeForPage(url)
     }
 
@@ -949,7 +1131,7 @@ class MainActivity : Activity() {
             return
         }
         val site = Urls.siteKey(url)
-        val desktop = store.desktopUaDefault != store.mobileUaFor(site)
+        val desktop = desktopUaDefault() != store.mobileUaFor(site)
         webView.settings.userAgentString = if (desktop) DESKTOP_UA else MOBILE_UA
     }
 
@@ -962,7 +1144,8 @@ class MainActivity : Activity() {
      */
     private fun applyNavigationModeForPage(url: String) {
         if (!browsing) return
-        val wantCursor = store.cursorByDefault && !Urls.isYouTubeTvUrl(url)
+        // Phone is touch-first: cursor never applies there.
+        val wantCursor = isTv && cursorDefault() && !Urls.isYouTubeTvUrl(url)
         setCursorMode(wantCursor, persist = false, toast = false)
     }
 
@@ -978,10 +1161,26 @@ class MainActivity : Activity() {
 
     private fun updateShieldButton() {
         val on = shieldOnForCurrentSite()
-        shieldButton.text = when {
+        shieldButton.text = if (!isTv) {
+            if (on) "🛡" else "🛡̸"
+        } else when {
             !store.shieldEnabled -> "Shield off"
             store.shieldOffFor(currentSite()) -> "Shield off · site"
             else -> "Shield on"
+        }
+        if (!isTv) {
+            forwardButton.isEnabled = webView.canGoForward()
+            forwardButton.alpha = if (webView.canGoForward()) 1f else 0.35f
+            lockView.text = when {
+                currentTabIncognito -> "🕶"
+                currentPageUrl.startsWith("https://") -> "🔒"
+                else -> "⚠"
+            }
+            lockView.contentDescription = when {
+                currentTabIncognito -> "Private tab"
+                currentPageUrl.startsWith("https://") -> "Secure connection"
+                else -> "Not secure"
+            }
         }
         // State is coloured, not just worded: green pill on, red-muted off.
         // Focus still wins with the accent ring.
@@ -999,14 +1198,14 @@ class MainActivity : Activity() {
                 )
             )
         }
-        tabsButton.text = "Tabs (${tabs.size})"
+        tabsButton.text = if (isTv) "Tabs (${tabs.size})" else "▦ ${tabs.size}"
         if (homeContainer.visibility == View.VISIBLE) updateHomeStatus()
     }
 
     private val hideHintChip = Runnable { hintChip.visibility = View.GONE }
 
     private fun showHintChip() {
-        if (!browsing) return
+        if (!browsing || !isTv) return
         hintChip.visibility = View.VISIBLE
         handler.removeCallbacks(hideHintChip)
         handler.postDelayed(hideHintChip, 3_500)
@@ -1016,7 +1215,9 @@ class MainActivity : Activity() {
         topBar.visibility = View.VISIBLE
         updateShieldButton()
         handler.removeCallbacks(hideTopBar)
-        handler.postDelayed(hideTopBar, 4_000)
+        // TV top bar auto-hides (page gets the screen); phone chrome
+        // is always visible, like every phone browser.
+        if (isTv) handler.postDelayed(hideTopBar, 4_000)
     }
 
     private fun toggleShieldForCurrentSite() {
@@ -1038,22 +1239,38 @@ class MainActivity : Activity() {
             setText(webView.url ?: "")
             selectAll()
             setSingleLine(true)
+            hint = "Search or type an address"
+            imeOptions = EditorInfo.IME_ACTION_GO
         }
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle("Address")
             .setView(input)
             .setPositiveButton("Go") { _, _ ->
                 openUrl(Urls.normalize(input.text.toString(), store.searchEngine))
             }
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO) {
+                openUrl(Urls.normalize(input.text.toString(), store.searchEngine))
+                dialog.dismiss()
+                true
+            } else false
+        }
+        dialog.show()
     }
 
     private fun createWebView(): WebView = WebView(this).apply {
         layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
-        )
+        ).apply {
+            if (!isTv) {
+                // Leave room for the always-visible phone chrome.
+                topMargin = dp(58)
+                bottomMargin = dp(62)
+            }
+        }
         isFocusable = true
         isFocusableInTouchMode = true
     }
@@ -1072,7 +1289,8 @@ class MainActivity : Activity() {
         settings.setSupportZoom(true)
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         settings.cacheMode = WebSettings.LOAD_DEFAULT
-        settings.userAgentString = DESKTOP_UA
+        settings.textZoom = store.textZoom
+        settings.userAgentString = if (desktopUaDefault()) DESKTOP_UA else MOBILE_UA
         // Intercept popups so we can deny the ones the user didn't ask for.
         settings.setSupportMultipleWindows(true)
         settings.javaScriptCanOpenWindowsAutomatically = false
@@ -1250,7 +1468,7 @@ class MainActivity : Activity() {
                     toastPopupBlocked(url)
                     return true
                 }
-                if (request.isForMainFrame && store.youtubeTv) {
+                if (request.isForMainFrame && youtubeTvEnabled()) {
                     Urls.youTubeTvRedirect(url)?.let { target ->
                         applyUserAgentFor(target)
                         view.loadUrl(target)
@@ -1297,6 +1515,9 @@ class MainActivity : Activity() {
             addressView.text = url
             tabs[currentTab].url = url
             view.title?.let { if (it.isNotBlank()) tabs[currentTab].title = it }
+            if (!currentTabIncognito) {
+                store.recordHistory(tabs[currentTab].title, url)
+            }
             updateShieldButton()
             injectPageHelpers()
             injectAdGuard(url)
@@ -1483,7 +1704,7 @@ class MainActivity : Activity() {
                 android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType)
             )
             val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
+            store.addDownloadId(manager.enqueue(request))
             Toast.makeText(this, "Downloading…", Toast.LENGTH_SHORT).show()
         } catch (e: Exception) {
             Toast.makeText(this, "Download failed", Toast.LENGTH_SHORT).show()
@@ -1872,6 +2093,7 @@ class MainActivity : Activity() {
     private data class PanelItem(
         val label: String,
         val value: String? = null,
+        val longAction: (() -> Unit)? = null,
         val action: () -> Unit
     )
 
@@ -1896,7 +2118,11 @@ class MainActivity : Activity() {
                         rounded(0xFF141B2E.toInt(), radius = 14)
                     )
                 }
-                setPadding(dp(18), dp(12), dp(14), dp(12))
+                if (isTv) setPadding(dp(18), dp(12), dp(14), dp(12))
+                else {
+                    setPadding(dp(16), dp(14), dp(12), dp(14))
+                    minimumHeight = dp(52)
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1905,6 +2131,13 @@ class MainActivity : Activity() {
                 setOnClickListener {
                     hidePanel(restoreFocus = false)
                     item.action()
+                }
+                item.longAction?.let { long ->
+                    setOnLongClickListener {
+                        hidePanel(restoreFocus = false)
+                        long()
+                        true
+                    }
                 }
             }
             val label = TextView(this).apply {
@@ -1926,17 +2159,22 @@ class MainActivity : Activity() {
             if (firstRow == null) firstRow = row
         }
         panelContainer.visibility = View.VISIBLE
-        panelCard.translationX = dp(70).toFloat()
+        if (isTv) {
+            panelCard.translationX = dp(70).toFloat()
+        } else {
+            panelCard.translationY = dp(90).toFloat()
+        }
         panelCard.alpha = 0f
         UiFonts.apply(panelRows)
-        panelCard.animate().translationX(0f).alpha(1f).setDuration(200).start()
-        firstRow?.requestFocus()
+        panelCard.animate().translationX(0f).translationY(0f).alpha(1f)
+            .setDuration(200).start()
+        if (isTv) firstRow?.requestFocus()
     }
 
     private fun hidePanel(restoreFocus: Boolean = true) {
         if (panelContainer.visibility != View.VISIBLE) return
         panelContainer.visibility = View.GONE
-        if (restoreFocus) {
+        if (restoreFocus && isTv) {
             if (browsing) webView.requestFocus() else searchBox.requestFocus()
         }
     }
@@ -1967,10 +2205,14 @@ class MainActivity : Activity() {
     private fun showTabsDialog() {
         val items = mutableListOf<PanelItem>()
         tabs.forEachIndexed { index, tab ->
+            val label = (if (tab.incognito) "🕶 " else "") +
+                tab.title.ifBlank { Urls.hostOf(tab.url) }
             items.add(
                 PanelItem(
-                    label = tab.title.ifBlank { Urls.hostOf(tab.url) },
-                    value = if (index == currentTab) "Current" else Urls.hostOf(tab.url)
+                    label = label,
+                    value = if (index == currentTab) "Current"
+                        else Urls.hostOf(tab.url),
+                    longAction = { closeTabAt(index) }
                 ) { switchToTab(index) }
             )
         }
@@ -1979,8 +2221,44 @@ class MainActivity : Activity() {
             currentTab = tabs.lastIndex
             showHome()
         })
+        items.add(PanelItem("+ New private tab") {
+            tabs.add(Tab("about:blank", "Private", incognito = true))
+            currentTab = tabs.lastIndex
+            showHome()
+            Toast.makeText(
+                this,
+                "Private tab: no history, no cache. Cookies are still " +
+                    "shared (WebView limit).",
+                Toast.LENGTH_LONG
+            ).show()
+        })
         items.add(PanelItem("Close current tab") { closeCurrentTab() })
-        showPanel("Tabs", "${tabs.size} open · only the current one uses memory", items)
+        showPanel(
+            "Tabs",
+            "${tabs.size} open · only the current one uses memory" +
+                if (isTv) "" else " · long-press a tab to close it",
+            items
+        )
+    }
+
+    private fun closeTabAt(index: Int) {
+        if (index !in tabs.indices) return
+        if (tabs.size == 1) {
+            tabs[0] = Tab("about:blank", "Home")
+            currentTab = 0
+            showHome()
+            return
+        }
+        val wasCurrent = index == currentTab
+        tabs.removeAt(index)
+        if (currentTab > index) currentTab--
+        currentTab = currentTab.coerceAtMost(tabs.lastIndex)
+        if (wasCurrent) {
+            val target = tabs[currentTab].url
+            if (target == "about:blank") showHome() else openUrl(target)
+        } else {
+            showTabsDialog()
+        }
     }
 
     private fun closeCurrentTab() {
@@ -2013,7 +2291,7 @@ class MainActivity : Activity() {
                 if (shieldOnForCurrentSite()) "On" else "Off"
             ) { toggleShieldForCurrentSite() }
         )
-        val desktop = store.desktopUaDefault != store.mobileUaFor(site)
+        val desktop = desktopUaDefault() != store.mobileUaFor(site)
         items.add(PanelItem("Desktop site", if (desktop) "On" else "Off") {
             store.setMobileUaFor(site, desktop)
             applyUserAgentFor(webView.url ?: "")
@@ -2026,10 +2304,34 @@ class MainActivity : Activity() {
                 Toast.makeText(this, "Bookmarked", Toast.LENGTH_SHORT).show()
             }
         })
+        if (!isTv) {
+            items.add(PanelItem("+ New tab") {
+                tabs.add(Tab("about:blank", "Home"))
+                currentTab = tabs.lastIndex
+                showHome()
+            })
+            items.add(PanelItem("+ New private tab") {
+                tabs.add(Tab("about:blank", "Private", incognito = true))
+                currentTab = tabs.lastIndex
+                showHome()
+            })
+            items.add(PanelItem("Bookmarks") { showBookmarksPanel() })
+            items.add(PanelItem("History") { showHistoryPanel() })
+            items.add(PanelItem("Downloads") { showDownloadsPanel() })
+            items.add(PanelItem("Find in page") { showFindInPage() })
+            items.add(PanelItem("Share…") { shareCurrentPage() })
+        }
         items.add(PanelItem("Tabs", "${tabs.size}") { showTabsDialog() })
-        items.add(PanelItem("Cursor mode", if (cursorMode) "On" else "Off") {
-            setCursorMode(!cursorMode)
-        })
+        if (isTv) {
+            items.add(PanelItem("Cursor mode", if (cursorMode) "On" else "Off") {
+                setCursorMode(!cursorMode)
+            })
+        }
+        items.add(
+            PanelItem("VPN (WireGuard)", if (vpn.isUp) "On" else "Off") {
+                showVpnPanel()
+            }
+        )
         items.add(
             PanelItem(
                 "Auto-play in Tela player",
@@ -2050,6 +2352,31 @@ class MainActivity : Activity() {
                 AdBlocker.stateLabel(),
             items
         )
+    }
+
+    private fun showHomeMenu() {
+        val items = mutableListOf<PanelItem>()
+        items.add(PanelItem("+ New tab") {
+            tabs.add(Tab("about:blank", "Home"))
+            currentTab = tabs.lastIndex
+            showHome()
+        })
+        items.add(PanelItem("+ New private tab") {
+            tabs.add(Tab("about:blank", "Private", incognito = true))
+            currentTab = tabs.lastIndex
+            showHome()
+        })
+        items.add(PanelItem("Tabs", "${tabs.size}") { showTabsDialog() })
+        items.add(PanelItem("Bookmarks") { showBookmarksPanel() })
+        items.add(PanelItem("History") { showHistoryPanel() })
+        items.add(PanelItem("Downloads") { showDownloadsPanel() })
+        items.add(
+            PanelItem("VPN (WireGuard)", if (vpn.isUp) "On" else "Off") {
+                showVpnPanel()
+            }
+        )
+        items.add(PanelItem("Settings") { showSettings() })
+        showPanel("Tela", AdBlocker.stateLabel(), items)
     }
 
     private fun showSettings() {
@@ -2078,9 +2405,9 @@ class MainActivity : Activity() {
             },
             PanelItem(
                 "Desktop sites by default",
-                if (store.desktopUaDefault) "On" else "Off"
+                if (desktopUaDefault()) "On" else "Off"
             ) {
-                store.desktopUaDefault = !store.desktopUaDefault
+                store.desktopUaDefault = !desktopUaDefault()
                 showSettings()
             },
             PanelItem(
@@ -2092,19 +2419,34 @@ class MainActivity : Activity() {
             },
             PanelItem(
                 "Cursor navigation by default",
-                if (store.cursorByDefault) "On" else "Off"
+                if (cursorDefault()) "On" else "Off"
             ) {
-                store.cursorByDefault = !store.cursorByDefault
+                store.cursorByDefault = !cursorDefault()
                 if (browsing) applyNavigationModeForPage(currentPageUrl)
                 showSettings()
             },
             PanelItem(
                 "YouTube TV interface",
-                if (store.youtubeTv) "On" else "Off"
+                if (youtubeTvEnabled()) "On" else "Off"
             ) {
-                store.youtubeTv = !store.youtubeTv
+                store.youtubeTv = !youtubeTvEnabled()
                 showSettings()
             },
+            PanelItem("Text size", "${store.textZoom}%") {
+                store.textZoom = when (store.textZoom) {
+                    85 -> 100
+                    100 -> 115
+                    115 -> 130
+                    else -> 85
+                }
+                webView.settings.textZoom = store.textZoom
+                showSettings()
+            },
+            PanelItem(
+                "VPN (WireGuard)",
+                if (vpn.isUp) "On" else "Off"
+            ) { showVpnPanel() },
+            PanelItem("Private DNS / DoH") { showDnsPanel() },
             PanelItem("Video quality cap", qualityLabel) {
                 store.qualityCap = when (store.qualityCap) {
                     1080 -> 720
@@ -2134,7 +2476,7 @@ class MainActivity : Activity() {
                 }
             },
             PanelItem("Clear browsing data") { confirmClearData() },
-            PanelItem("About Tela", "0.1.4") { showAbout() }
+            PanelItem("About Tela", "0.2.0") { showAbout() }
         )
         showPanel(
             "Settings",
@@ -2169,9 +2511,10 @@ class MainActivity : Activity() {
 
     private fun showAbout() {
         AlertDialog.Builder(this)
-            .setTitle("Tela 0.1.4")
+            .setTitle("Tela 0.2.0")
             .setMessage(
-                "A minimal browser for Android TV. No accounts, no telemetry, no ads.\n\n" +
+                "A minimal browser for Android TV and phone. No accounts, " +
+                    "no telemetry, no ads.\n\n" +
                     "Ad blocking: Brave's adblock-rust engine (MPL-2.0) with EasyList, " +
                     "EasyPrivacy, uBlock filters, Peter Lowe's list and the cookie-banner " +
                     "list. Engine: ${AdBlocker.engineVersion} — " +
@@ -2180,11 +2523,505 @@ class MainActivity : Activity() {
                     "Fallback blocklist: ${FallbackBlocklist.size} hosts " +
                     "(${FallbackBlocklist.derivedSize} derived from lists), " +
                     "active even while the engine warms up.\n\n" +
-                    "Video: Media3 ExoPlayer (Apache-2.0) with hardware decoding." +
+                    "Video: Media3 ExoPlayer (Apache-2.0) with hardware decoding.\n" +
+                    "VPN: official WireGuard tunnel library (Apache-2.0); " +
+                    "no bundled free-VPN SDK, no data selling — import " +
+                    "your own .conf." +
                     (lastCrashSummary()?.let { "\n\nLast crash: $it" } ?: "")
             )
             .setPositiveButton("OK", null)
             .show()
+    }
+
+
+    // ---- Bookmarks / history / downloads / find / share ---------------------
+
+    private fun showBookmarksPanel() {
+        val items = store.bookmarks().map { bookmark ->
+            PanelItem(
+                label = bookmark.title,
+                value = Urls.hostOf(bookmark.url).removePrefix("www."),
+                longAction = {
+                    store.removeBookmark(bookmark.url)
+                    rebuildBookmarks()
+                    showBookmarksPanel()
+                }
+            ) { openUrl(bookmark.url) }
+        }.toMutableList()
+        if (items.isEmpty()) {
+            items.add(PanelItem("No bookmarks yet") { })
+        }
+        showPanel(
+            "Bookmarks",
+            if (isTv) "Select to open" else "Tap to open · long-press to remove",
+            items
+        )
+    }
+
+    private fun showHistoryPanel() {
+        val history = store.history()
+        val items = history.take(60).map { entry ->
+            PanelItem(
+                label = entry.title.ifBlank { Urls.hostOf(entry.url) },
+                value = Urls.hostOf(entry.url).removePrefix("www.")
+            ) { openUrl(entry.url) }
+        }.toMutableList()
+        if (items.isEmpty()) {
+            items.add(PanelItem("No history yet") { })
+        } else {
+            items.add(PanelItem("Clear history") {
+                store.clearHistory()
+                Toast.makeText(this, "History cleared", Toast.LENGTH_SHORT).show()
+            })
+        }
+        showPanel("History", "Local only · private tabs are never recorded", items)
+    }
+
+    private fun showDownloadsPanel() {
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val items = mutableListOf<PanelItem>()
+        for (id in store.downloadIds()) {
+            try {
+                val cursor = manager.query(
+                    DownloadManager.Query().setFilterById(id)
+                )
+                cursor.use {
+                    if (it.moveToFirst()) {
+                        val title = it.getString(
+                            it.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE)
+                        ) ?: "Download"
+                        val status = it.getInt(
+                            it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                        )
+                        val label = when (status) {
+                            DownloadManager.STATUS_SUCCESSFUL -> "Done"
+                            DownloadManager.STATUS_RUNNING -> "Downloading"
+                            DownloadManager.STATUS_PENDING -> "Pending"
+                            DownloadManager.STATUS_PAUSED -> "Paused"
+                            else -> "Failed"
+                        }
+                        items.add(PanelItem(title, label) {
+                            try {
+                                startActivity(
+                                    Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
+                                )
+                            } catch (e: Throwable) {
+                                Toast.makeText(
+                                    this, "Open the Downloads app to view it",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        })
+                    }
+                }
+            } catch (e: Throwable) {
+                // A stale id must not break the panel.
+            }
+        }
+        if (items.isEmpty()) {
+            items.add(PanelItem("No downloads yet") { })
+        }
+        showPanel("Downloads", "Saved by Android's DownloadManager", items)
+    }
+
+    private fun showFindInPage() {
+        if (!browsing) {
+            Toast.makeText(this, "Open a page first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val input = EditText(this).apply {
+            hint = "Find on this page"
+            setSingleLine(true)
+        }
+        webView.setFindListener { _, matchCount, _ ->
+            if (matchCount == 0) {
+                Toast.makeText(this, "No matches", Toast.LENGTH_SHORT).show()
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Find in page")
+            .setView(input)
+            .setPositiveButton("Find") { _, _ ->
+                val query = input.text.toString()
+                if (query.isNotBlank()) {
+                    webView.findAllAsync(query)
+                    showFindControls(query)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showFindControls(query: String) {
+        val items = listOf(
+            PanelItem("Next match") {
+                webView.findNext(true)
+                showFindControls(query)
+            },
+            PanelItem("Previous match") {
+                webView.findNext(false)
+                showFindControls(query)
+            },
+            PanelItem("Done") { webView.clearMatches() }
+        )
+        showPanel("Find: $query", "Matches are highlighted on the page", items)
+    }
+
+    private fun shareCurrentPage() {
+        val url = webView.url ?: currentPageUrl
+        if (url.isBlank() || url == "about:blank") return
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, webView.title ?: url)
+            putExtra(Intent.EXTRA_TEXT, url)
+        }
+        try {
+            startActivity(Intent.createChooser(intent, "Share page"))
+        } catch (e: Throwable) {
+            Toast.makeText(this, "No app to share with", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    // ---- VPN (WireGuard) + DNS ------------------------------------------------
+
+    private fun showVpnPanel() {
+        vpn.refreshState()
+        val items = mutableListOf<PanelItem>()
+        if (vpn.hasConfig()) {
+            items.add(
+                PanelItem(
+                    if (vpn.isUp) "Disconnect VPN" else "Connect VPN",
+                    if (vpn.isUp) "On" else "Off"
+                ) { toggleVpn() }
+            )
+            items.add(PanelItem("Config: ${store.vpnConfigName ?: "imported"}") {
+                AlertDialog.Builder(this)
+                    .setTitle("WireGuard config")
+                    .setMessage(vpn.configSummary() ?: "No config")
+                    .setPositiveButton("OK", null)
+                    .show()
+            })
+            items.add(PanelItem("Remove config") {
+                Thread {
+                    vpn.removeConfig(store)
+                    runOnUiThread {
+                        Toast.makeText(
+                            this, "VPN config removed", Toast.LENGTH_SHORT
+                        ).show()
+                        showVpnPanel()
+                    }
+                }.start()
+            })
+        }
+        items.add(PanelItem("Import WireGuard .conf file…") {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+            }
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQUEST_VPN_FILE)
+            } catch (e: Throwable) {
+                Toast.makeText(this, "No file picker available", Toast.LENGTH_SHORT)
+                    .show()
+            }
+        })
+        items.add(PanelItem("Paste WireGuard config…") { showPasteConfigDialog() })
+        items.add(PanelItem("Free VPN providers (ranked)") { showVpnProviders() })
+        items.add(PanelItem("Always-on / kill switch…") {
+            AlertDialog.Builder(this)
+                .setTitle("Always-on VPN")
+                .setMessage(
+                    "Android can keep Tela's VPN always on and block " +
+                        "traffic if it drops (kill switch):\n\n" +
+                        "Settings → Network → VPN → Tela → Always-on VPN " +
+                        "+ Block connections without VPN.\n\n" +
+                        "Android allows only one VPN at a time: a system " +
+                        "VPN app (Windscribe, Proton…) also covers Tela, " +
+                        "and must be disconnected before Tela's own " +
+                        "WireGuard can connect, and vice versa."
+                )
+                .setPositiveButton("Open VPN settings") { _, _ ->
+                    try {
+                        startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                    } catch (e: Throwable) {
+                        Toast.makeText(
+                            this, "Open Settings → Network → VPN",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        })
+        val subtitle = when {
+            vpn.isUp -> "Connected · ${store.vpnConfigName ?: "WireGuard"}"
+            vpn.hasConfig() -> "Config imported · not connected"
+            else -> "No config yet · import a .conf or pick a provider below"
+        } + (vpn.lastError?.let { " · last error: $it" } ?: "")
+        showPanel("VPN (WireGuard)", subtitle, items)
+    }
+
+    private fun toggleVpn() {
+        if (vpn.isUp) {
+            Thread {
+                vpn.disconnect()
+                runOnUiThread {
+                    Toast.makeText(this, "VPN disconnected", Toast.LENGTH_SHORT)
+                        .show()
+                    showVpnPanel()
+                }
+            }.start()
+            return
+        }
+        val prepare = vpn.prepareIntent()
+        if (prepare != null) {
+            // System consent dialog; connect in onActivityResult.
+            try {
+                @Suppress("DEPRECATION")
+                startActivityForResult(prepare, REQUEST_VPN_PREPARE)
+            } catch (e: Throwable) {
+                Toast.makeText(
+                    this, "VPN permission dialog unavailable",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            return
+        }
+        connectVpnNow()
+    }
+
+    private fun connectVpnNow() {
+        Toast.makeText(this, "Connecting VPN…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val ok = vpn.connect(store)
+            runOnUiThread {
+                Toast.makeText(
+                    this,
+                    if (ok) "VPN connected"
+                    else "VPN failed: ${vpn.lastError ?: "unknown error"}",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (panelVisible) showVpnPanel()
+            }
+        }.start()
+    }
+
+    private fun showPasteConfigDialog() {
+        val input = EditText(this).apply {
+            hint = "[Interface]\nPrivateKey = …\n[Peer]\n…"
+            minLines = 6
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Paste WireGuard config")
+            .setView(input)
+            .setPositiveButton("Import") { _, _ ->
+                importVpnConfig(input.text.toString(), "pasted.conf")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun importVpnConfig(text: String, displayName: String?) {
+        try {
+            val summary = vpn.importConfig(text, displayName, store)
+            AlertDialog.Builder(this)
+                .setTitle("Config imported")
+                .setMessage("$summary\n\nConnect from the VPN panel.")
+                .setPositiveButton("OK") { _, _ -> showVpnPanel() }
+                .show()
+        } catch (e: Throwable) {
+            AlertDialog.Builder(this)
+                .setTitle("Config not imported")
+                .setMessage(e.message ?: "That does not parse as WireGuard.")
+                .setPositiveButton("OK", null)
+                .show()
+        }
+    }
+
+    private fun showVpnProviders() {
+        val items = VpnProviders.RANKED.map { provider ->
+            PanelItem(
+                "${provider.rank}. ${provider.name}",
+                "Free"
+            ) {
+                AlertDialog.Builder(this)
+                    .setTitle(provider.name)
+                    .setMessage("${provider.bestFor}\n\nLimits: ${provider.limits}")
+                    .setPositiveButton("Open website") { _, _ ->
+                        openUrl(provider.url)
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }.toMutableList()
+        items.add(PanelItem("Self-hosted WireGuard (most reliable)") {
+            AlertDialog.Builder(this)
+                .setTitle("Your own WireGuard server")
+                .setMessage(VpnProviders.SELF_HOSTED_NOTE)
+                .setPositiveButton("OK", null)
+                .show()
+        })
+        showPanel(
+            "Free VPN providers",
+            "Ranked for geo/streaming · honest limits inside each",
+            items
+        )
+    }
+
+    private fun showDnsPanel() {
+        val items = listOf(
+            PanelItem("Cloudflare", "dns.cloudflare.com") { dnsGuidance("dns.cloudflare.com") },
+            PanelItem("Google", "dns.google") { dnsGuidance("dns.google") },
+            PanelItem("Quad9", "dns.quad9.net") { dnsGuidance("dns.quad9.net") }
+        )
+        showPanel(
+            "Private DNS / DoH",
+            "WebView has no DoH setting Tela can flip — Android Private " +
+                "DNS (DNS-over-TLS) covers Tela and every app",
+            items
+        )
+    }
+
+    private fun dnsGuidance(hostname: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Private DNS: $hostname")
+            .setMessage(
+                "Set Android's Private DNS hostname to:\n\n$hostname\n\n" +
+                    "Settings → Network → Private DNS → Private DNS " +
+                    "provider hostname. That encrypts DNS for Tela and " +
+                    "all other apps. Note: when Tela's WireGuard VPN is " +
+                    "connected, the DNS servers in your .conf are used " +
+                    "for tunnel traffic instead."
+            )
+            .setPositiveButton("Open settings") { _, _ ->
+                val opened = listOf(
+                    "android.settings.PRIVATE_DNS_SETTINGS",
+                    Settings.ACTION_WIRELESS_SETTINGS
+                ).any { action ->
+                    try {
+                        startActivity(Intent(action))
+                        true
+                    } catch (e: Throwable) {
+                        false
+                    }
+                }
+                if (!opened) {
+                    Toast.makeText(
+                        this, "Open Settings → Network → Private DNS",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    @Deprecated("Activity result for VPN consent + config file picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_VPN_PREPARE -> {
+                if (resultCode == RESULT_OK) {
+                    connectVpnNow()
+                } else {
+                    Toast.makeText(
+                        this, "VPN permission not granted", Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+            REQUEST_VPN_FILE -> {
+                val uri = data?.data ?: return
+                if (resultCode != RESULT_OK) return
+                Thread {
+                    try {
+                        val text = contentResolver.openInputStream(uri)
+                            ?.bufferedReader()?.use { it.readText() }
+                            ?: throw IllegalStateException("Could not read file")
+                        val name = uri.lastPathSegment ?: "imported.conf"
+                        runOnUiThread { importVpnConfig(text, name) }
+                    } catch (e: Throwable) {
+                        runOnUiThread {
+                            Toast.makeText(
+                                this, "Import failed: ${e.message}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
+                }.start()
+            }
+        }
+    }
+
+    // ---- Phone touch: pull-to-refresh, tab swipe, click intent -------------
+
+    private var pullStartY = -1f
+    private var pullArmed = false
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (!isTv && browsing && !player.isActive && !panelVisible) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullStartY = event.y
+                    pullArmed = webView.scrollY <= 0
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (pullArmed && pullStartY >= 0 &&
+                        event.y - pullStartY > dp(130) && webView.scrollY <= 0
+                    ) {
+                        pullArmed = false
+                        pullStartY = -1f
+                        Toast.makeText(this, "Refreshing…", Toast.LENGTH_SHORT)
+                            .show()
+                        webView.reload()
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    // A tap is intent for the auto native player, same
+                    // as a remote OK press on TV.
+                    lastClickIntentAt = SystemClock.uptimeMillis()
+                    scheduleAutoPlayerCheck()
+                    pullStartY = -1f
+                    pullArmed = false
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    pullStartY = -1f
+                    pullArmed = false
+                }
+            }
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    /** Swipe left/right on the phone bottom toolbar to switch tabs. */
+    private fun installTabSwipe(bar: LinearLayout) {
+        var startX = 0f
+        bar.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> startX = event.x
+                MotionEvent.ACTION_UP -> {
+                    val dx = event.x - startX
+                    if (kotlin.math.abs(dx) > dp(70) && tabs.size > 1) {
+                        val next = if (dx < 0) {
+                            (currentTab + 1) % tabs.size
+                        } else {
+                            (currentTab - 1 + tabs.size) % tabs.size
+                        }
+                        switchToTab(next)
+                        Toast.makeText(
+                            this,
+                            "Tab ${next + 1}/${tabs.size}: " +
+                                tabs[next].title.ifBlank {
+                                    Urls.hostOf(tabs[next].url)
+                                },
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            false // buttons still receive their clicks
+        }
     }
 
     // ---- Cursor mode -------------------------------------------------------------------
@@ -2666,6 +3503,8 @@ class MainActivity : Activity() {
         )
         private const val BACK_SOURCE_KEY = "key"
         private const val BACK_SOURCE_CALLBACK = "callback"
+        private const val REQUEST_VPN_PREPARE = 4101
+        private const val REQUEST_VPN_FILE = 4102
 
         // Gradient avatar pairs (light -> deep) for bookmark cards.
         private val TILE_GRADIENTS = arrayOf(

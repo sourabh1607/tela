@@ -1,4 +1,4 @@
-# Tela — a quiet browser for Android TV
+# Tela — a quiet browser for Android TV and phone
 
 <p align="center">
   <img src="docs/images/tela-banner.png" alt="Tela banner" width="640">
@@ -12,18 +12,20 @@
 Built because TV browsers are either ad-riddled, buffer constantly, or
 assume a remote full of buttons nobody has anymore.
 
-Tela is a minimal, remote-first web browser built only for Android TV.
+Tela is a minimal web browser for Android TV and phone, one codebase,
+form-factor adaptive: remote-first on TV, touch-first on phone.
 No accounts, no telemetry, no news feed, no crypto wallet — just search,
 bookmarks, strong ad blocking, and video playback that doesn't buffer.
 
 ## Download
 
-Latest release: **[Tela v0.1.4](https://github.com/sourabh1607/tela/releases/tag/v0.1.4)**
+Latest release: **[Tela v0.2.0](https://github.com/sourabh1607/tela/releases/tag/v0.2.0)**
+— same APK works on TV and phone; the UI adapts to the device.
 
 | APK | For |
 |---|---|
-| [tela-0.1.4-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.1.4/tela-0.1.4-arm64-v8a.apk) | Most modern Android TVs — try this first |
-| [tela-0.1.4-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.1.4/tela-0.1.4-armeabi-v7a.apk) | Older 32-bit TVs — use if the arm64 APK refuses to install |
+| [tela-0.2.0-arm64-v8a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.0/tela-0.2.0-arm64-v8a.apk) | Most modern TVs and phones — try this first |
+| [tela-0.2.0-armeabi-v7a.apk](https://github.com/sourabh1607/tela/releases/download/v0.2.0/tela-0.2.0-armeabi-v7a.apk) | Older 32-bit devices — use if the arm64 APK refuses to install |
 
 Every version's APKs are on the
 [Releases page](https://github.com/sourabh1607/tela/releases).
@@ -40,6 +42,14 @@ UI mockups rendered from the layout code (homepage, browsing, player, menu panel
 <p align="center">
   <img src="docs/images/tela-ui-player.png" alt="Tela native player" width="420">
   <img src="docs/images/tela-ui-panel.png" alt="Tela menu panel" width="420">
+</p>
+
+Phone (v0.2.0):
+
+<p align="center">
+  <img src="docs/images/tela-phone-home.png" alt="Tela phone homepage" width="240">
+  <img src="docs/images/tela-phone-browser.png" alt="Tela phone browser" width="240">
+  <img src="docs/images/tela-phone-menu.png" alt="Tela phone menu" width="240">
 </p>
 
 ## Why I built it
@@ -64,7 +74,8 @@ UI mockups rendered from the layout code (homepage, browsing, player, menu panel
 | Video | Media3 ExoPlayer — HLS/DASH/MP4, hardware decoding, tuned buffer |
 | Tabs | One live tab in memory; others hibernate as URL + title |
 | Testing | JVM unit tests + Firebase Test Lab instrumentation (CrashPathTest) |
-| APK size | ~5.3 MB per ABI (arm64-v8a / armeabi-v7a) |
+| VPN | Official WireGuard tunnel library — import your own `.conf`; no bundled free-VPN SDK |
+| APK size | ~7 MB per ABI (arm64-v8a / armeabi-v7a) |
 
 ## Versions
 
@@ -73,7 +84,8 @@ GitHub Release with both APKs attached.
 
 | Version | What changed | Release / APKs | Branch |
 |---|---|---|---|
-| **v0.1.4** | Popunder/click-catcher/ad-redirect blocking, fallback blocklist, shield diagnostics, YouTube ad mitigation. Test Lab 5/5 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.4) | `release/0.1.4` |
+| **v0.2.0** | Phone support (touch chrome, history/downloads/find/share, private tabs, player touch controls) + WireGuard VPN client with ranked free providers | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.2.0) | `release/0.2.0` |
+| v0.1.4 | Popunder/click-catcher/ad-redirect blocking, fallback blocklist, shield diagnostics, YouTube ad mitigation. Test Lab 5/5 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.4) | `release/0.1.4` |
 | v0.1.3 | Cursor-first navigation, hold-OK menu, YouTube leanback, auto native player, new icon. Test Lab 4/4 | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.3) | `release/0.1.3` |
 | v0.1.2 | Page-load crash fix, new identity, favicons. Test Lab 3/3, verified on a real TV | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.2) | `release/0.1.2` |
 | v0.1.1 | UI redesign, bookmark tile fix | [Release](https://github.com/sourabh1607/tela/releases/tag/v0.1.1) | `release/0.1.1` |
@@ -123,7 +135,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.1.4-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.2.0-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.
@@ -160,8 +172,38 @@ channel +/− and FF/RW also page-scroll outside the player.
 - A bad streaming server can still be slow — Tela drops quality early
   instead of buffering, but it can't give a random site Netflix's CDN.
 
+## Phone + VPN (v0.2.0)
+
+On a phone Tela is a touch browser: address bar with lock/shield state,
+bottom toolbar (back, forward, tabs, shield, menu), pull-to-refresh,
+swipe the toolbar to switch tabs, menu sheet with new/private tab,
+bookmarks, history, downloads, find-in-page, share, desktop-site
+toggle and text size. Mobile sites by default, normal YouTube, player
+touch controls (tap, double-tap sides, swipe brightness/volume).
+Private tabs record no history and use no disk cache (cookies still
+shared — a WebView limit, stated in the UI).
+
+**VPN, honestly:** no trustworthy free VPN fleet can be embedded
+without accounts/keys, and "free VPN" SDKs sell user data — Tela
+bundles none. It ships a real **WireGuard client** (official
+wireguard-android tunnel library): import a `.conf` by file or paste,
+connect/disconnect, always-on/kill-switch guidance. Free providers
+ranked for geo/streaming: **1) Windscribe Free** (choose country
+US/UK/CA/DE/NL/FR/CH/NO/RO/HK, 10 GB/month with email, best free
+streaming unblocking; import its WireGuard config if your plan
+allows), **2) Proton VPN Free** (unlimited, audited no-logs, but
+random country from ~10, 1 device, streaming not guaranteed),
+**3) RiseupVPN/Calyx** (nonprofit, open-source, no account/cap, no
+country choice, not for streaming). Most reliable geo option:
+self-hosted WireGuard on a cheap/free VPS in the target country.
+A system VPN app also covers Tela — Android allows one VPN at a time.
+
 ## Changelog
 
+- **0.2.0** — Phone support + WireGuard VPN (see above). TV behaviour
+  unchanged (form-factor detection; explicit settings win over
+  form-factor defaults). 37 JVM unit tests; instrumentation expanded
+  to 6 with form-factor-conditional assertions + phone smoke test.
 - **0.1.4** — Ad-blocking overhaul after on-TV report that ads showed
   everywhere (pop-ups on streaming sites). Diagnosis: engine+lists were
   fine; popunders opened as tabs, main-frame ad redirects were allowed,
@@ -233,7 +275,7 @@ Key design decisions:
 
 ## Testing
 
-- **28 JVM unit tests** (v0.1.4): fallback-blocklist matching, host
+- **37 JVM unit tests** (v0.2.0): fallback-blocklist matching, host
   extraction, popup/navigation policy, request typing.
 - **Firebase Test Lab instrumentation** (`CrashPathTest`, virtual Arm
   device, API 36) before every install: homepage render, bookmark page

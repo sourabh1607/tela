@@ -33,7 +33,12 @@ class CrashPathTest {
     fun homepageRenders() {
         val scenario = ActivityScenario.launch(MainActivity::class.java)
         try {
-            waitForText(scenario, "What do you want to watch?")
+            // TV heading vs phone heading (v0.2.0 form-factor UI).
+            waitForAnyText(
+                scenario,
+                "What do you want to watch?",
+                "What do you want to browse?"
+            )
             waitForText(scenario, "BOOKMARKS")
             screenshot("01-homepage")
         } finally {
@@ -183,6 +188,29 @@ class CrashPathTest {
         try {
             waitForWebViewUrl(scenario, "example.com")
             assertBrowsingUi(scenario)
+            if (!cursorVisible(scenario)) {
+                // Phone form factor (Test Lab virtual phone): no cursor,
+                // always-visible chrome. Assert phone defaults instead:
+                // address bar + bottom toolbar present, menu opens via
+                // MENU key / toolbar, Back closes it, activity alive.
+                val phoneVisible = texts(scenario)
+                assertTrue(
+                    "phone chrome visible (tabs/shield); saw $phoneVisible",
+                    phoneVisible.any { it.contains("▦") } ||
+                        phoneVisible.any { it.contains("🛡") }
+                )
+                press(KeyEvent.KEYCODE_MENU)
+                waitForText(scenario, "Shield for example.com")
+                waitForText(scenario, "VPN (WireGuard)")
+                screenshot("06-phone-menu")
+                press(KeyEvent.KEYCODE_BACK)
+                Thread.sleep(600)
+                assertTrue(
+                    "activity alive after menu Back; state=${scenario.state}",
+                    scenario.state.name != "DESTROYED"
+                )
+                return
+            }
 
             // Top bar shows briefly on load, then hides.
             val hideDeadline = System.currentTimeMillis() + 8_000
@@ -326,6 +354,76 @@ class CrashPathTest {
             Thread.sleep(600)
         } finally {
             finishActivity(scenario)
+        }
+    }
+
+    /**
+     * v0.2.0 phone smoke: address bar present, menu sheet opens with
+     * phone features (history/downloads/VPN), tab switcher opens.
+     * On a TV-form device this asserts the TV equivalents instead so
+     * the suite stays green on either form factor.
+     */
+    @Test
+    fun phoneChromeMenuAndTabsSmoke() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val intent = Intent(context, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            data = Uri.parse("https://example.com")
+        }
+        val scenario = ActivityScenario.launch<MainActivity>(intent)
+        try {
+            waitForWebViewUrl(scenario, "example.com")
+            assertBrowsingUi(scenario)
+            val isPhone = !cursorVisible(scenario)
+            press(KeyEvent.KEYCODE_MENU)
+            waitForText(scenario, "Shield for example.com")
+            waitForText(scenario, "VPN (WireGuard)")
+            if (isPhone) {
+                waitForText(scenario, "History")
+                waitForText(scenario, "Downloads")
+                waitForText(scenario, "Find in page")
+            }
+            screenshot("09-phone-smoke-menu")
+            press(KeyEvent.KEYCODE_BACK)
+            Thread.sleep(600)
+            // Tab switcher via menu -> Tabs row click.
+            press(KeyEvent.KEYCODE_MENU)
+            waitForText(scenario, "Shield for example.com")
+            var clickedTabs = false
+            scenario.onActivity { activity ->
+                val rows = mutableListOf<View>()
+                collectByText(activity.window.decorView, "Tabs", rows)
+                val row = rows.firstOrNull { it.isShown }
+                if (row != null) {
+                    var target: View? = row
+                    while (target != null && !target.hasOnClickListeners()) {
+                        target = target.parent as? View
+                    }
+                    clickedTabs = target?.performClick() == true
+                }
+            }
+            assertTrue("tabs row clickable", clickedTabs)
+            waitForText(scenario, "+ New tab")
+            waitForText(scenario, "+ New private tab")
+            screenshot("10-tab-switcher")
+            press(KeyEvent.KEYCODE_BACK)
+            Thread.sleep(600)
+            assertTrue(
+                "activity alive; state=${scenario.state}",
+                scenario.state.name != "DESTROYED"
+            )
+        } finally {
+            finishActivity(scenario)
+        }
+    }
+
+    private fun collectByText(view: View, needle: String, acc: MutableList<View>) {
+        if (view.visibility != View.VISIBLE) return
+        if (view is TextView && view.text?.toString() == needle) acc.add(view)
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                collectByText(view.getChildAt(i), needle, acc)
+            }
         }
     }
 
@@ -490,10 +588,21 @@ class CrashPathTest {
         )
     }
 
+    private fun cursorVisible(scenario: ActivityScenario<MainActivity>): Boolean {
+        var visible = false
+        scenario.onActivity { activity ->
+            val cursor = findByDescriptionPrefix(
+                activity.window.decorView, "Tela cursor"
+            )
+            visible = cursor != null && cursor.visibility == View.VISIBLE
+        }
+        return visible
+    }
+
     private fun assertBrowsingUi(scenario: ActivityScenario<MainActivity>) {
-        // v0.1.3: cursor navigation is the browsing default, so the
-        // browsing UI proof is a visible cursor (the top bar only
-        // flashes briefly on load and DPAD_UP no longer re-shows it).
+        // TV: visible cursor is the browsing proof (top bar flashes
+        // briefly, DPAD_UP no longer re-shows it). Phone: always-
+        // visible address bar + bottom toolbar (tabs/shield glyphs).
         val deadline = System.currentTimeMillis() + 6_000
         var lastError = ""
         while (System.currentTimeMillis() < deadline) {
@@ -504,9 +613,33 @@ class CrashPathTest {
             } catch (e: AssertionError) {
                 lastError = e.message ?: "cursor not visible"
             }
+            val visible = texts(scenario)
+            if (visible.any { it.contains("▦") } &&
+                visible.any { it.contains("🛡") }
+            ) {
+                return
+            }
             Thread.sleep(400)
         }
-        fail("cursor visible on browsing page; $lastError; saw ${texts(scenario)}")
+        fail(
+            "browsing UI (cursor or phone chrome) visible; " +
+                "$lastError; saw ${texts(scenario)}"
+        )
+    }
+
+    private fun waitForAnyText(
+        scenario: ActivityScenario<MainActivity>,
+        vararg needles: String
+    ) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            val visible = texts(scenario)
+            if (needles.any { needle -> visible.any { it.contains(needle) } }) {
+                return
+            }
+            Thread.sleep(400)
+        }
+        fail("Timed out waiting for any of ${needles.toList()}; saw ${texts(scenario)}")
     }
 
     private fun describe(view: View?): String =

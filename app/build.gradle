@@ -17,8 +17,8 @@ android {
         applicationId "app.tela.browser"
         minSdk 26
         targetSdk 36
-        versionCode 5
-        versionName "0.1.4"
+        versionCode 6
+        versionName "0.2.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -107,6 +107,10 @@ dependencies {
     implementation "androidx.media3:media3-ui:1.5.1"
     implementation "androidx.media3:media3-datasource:1.5.1"
     implementation "androidx.media3:media3-database:1.5.1"
+    // Official WireGuard tunnel library (Apache-2.0): real userspace
+    // WireGuard via Android VpnService. No bundled "free VPN" SDK —
+    // those sell data; Tela imports a user-supplied .conf instead.
+    implementation "com.wireguard.android:tunnel:1.0.20260102"
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.14.1"
     androidTestImplementation "androidx.test:runner:1.6.2"
