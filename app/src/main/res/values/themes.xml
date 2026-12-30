@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Tela" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0B0F14</item>
-        <item name="android:colorAccent">#FF7A45</item>
-        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#07090F</item>
+        <item name="android:colorAccent">#8B7CFF</item>
+        <item name="android:fontFamily">@font/inter</item>
         <item name="android:windowFullscreen">true</item>
     </style>
 </resources>

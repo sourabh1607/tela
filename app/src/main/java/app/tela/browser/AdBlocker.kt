@@ -75,7 +75,7 @@ object AdBlocker {
                 engineVersion = NativeAdblock.nativeVersion() ?: "adblock-rust"
                 loadEngine(appContext, store)
                 maybeUpdateLists(appContext, store)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(TAG, "Adblock init failed", e)
             } finally {
                 loading.set(false)
@@ -88,7 +88,7 @@ object AdBlocker {
         if (current == 0L) return false
         return try {
             NativeAdblock.nativeShouldBlock(current, url, sourceUrl, requestType)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             false
         }
     }
@@ -105,7 +105,7 @@ object AdBlocker {
         if (current == 0L) return null
         val packed = try {
             NativeAdblock.nativeCosmetic(current, url)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             null
         } ?: return null
         val parts = packed.split('\u0001')
@@ -124,7 +124,7 @@ object AdBlocker {
         if (current == 0L) return ""
         val selectors = try {
             NativeAdblock.nativeHiddenSelectors(current, classes, ids, exceptions)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             null
         } ?: return ""
         val list = selectors.split('\n').filter { it.isNotBlank() }
@@ -138,7 +138,7 @@ object AdBlocker {
         executor.execute {
             val ok = try {
                 downloadLists(appContext) && rebuildEngine(appContext, store)
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.e(TAG, "Filter update failed", e)
                 false
             }
@@ -165,7 +165,7 @@ object AdBlocker {
                 context.assets.open("filters/$name.txt").use { input ->
                     target.outputStream().use { output -> input.copyTo(output) }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 Log.w(TAG, "Seed list $name missing", e)
             }
         }
@@ -195,7 +195,7 @@ object AdBlocker {
         val cache = cacheFile(context)
         val cachedHash = try {
             hashFile(context).readText().trim()
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             ""
         }
         if (cache.exists() && cachedHash == hash) {
@@ -235,7 +235,7 @@ object AdBlocker {
                 cacheFile(context).writeBytes(serialized)
                 hashFile(context).writeText(hash)
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Could not cache compiled engine", e)
         }
         return true
@@ -251,7 +251,7 @@ object AdBlocker {
                 Thread.sleep(1000)
                 try {
                     NativeAdblock.nativeDestroy(old)
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     Log.w(TAG, "Destroying old engine failed", e)
                 }
             }
@@ -304,7 +304,7 @@ object AdBlocker {
                 target.outputStream().use { output -> input.copyTo(output) }
             }
             target.length() > 1024
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Download failed: $url", e)
             false
         } finally {

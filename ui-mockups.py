@@ -1,221 +1,248 @@
 #!/usr/bin/env python3
-"""Faithful UI mockups rendered from Tela's actual layout code (colors, dp
-sizes, text) — v0.1.1 redesign. Not device screenshots — no TV/emulator
-available here. Scale: 1920x1080, density 2.0 (typical 1080p Android TV),
-so 1dp = 2px."""
+"""Render Tela UI mockups (1920x1080) matching the v0.1.2 layout code.
+Mockups, not screenshots: same palette, Inter type, spacing and content as
+MainActivity/PlayerController, drawn with PIL. Favicons in /tmp/tela-assets
+(s2-*.png) are used when present, letter wells otherwise.
+"""
 from PIL import Image, ImageDraw, ImageFont, ImageFilter
+import pathlib
 
+HOME = pathlib.Path.home()
+FD = HOME / "workspace/tv-browser/app/src/main/res/font"
+OUT = HOME / "workspace/your_files"
 W, H = 1920, 1080
-BG = (11, 15, 20)
-ACCENT = (255, 122, 69)
-GREEN = (126, 226, 160)
-MUTED = (138, 151, 165)
-CARD = (20, 29, 39)
-CARD_FOCUS = (29, 42, 56)
-BORDER = (34, 48, 63)
-LABEL = (199, 208, 217)
-TEXT = (230, 236, 242)
-GRADIENTS = [((255, 138, 92), (228, 87, 46)), ((76, 201, 240), (46, 134, 171)),
-             ((126, 226, 160), (63, 164, 106)), ((183, 156, 237), (124, 92, 191)),
-             ((242, 139, 180), (201, 79, 124)), ((94, 212, 197), (42, 157, 143))]
-REG = "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"
-LIGHT = "/usr/share/fonts/truetype/noto/NotoSans-Light.ttf"
-MED = "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf"
-DEJA = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+INK1, INK2 = (14, 20, 48), (5, 7, 13)
+IVORY, MUTED, SLATE = (242, 244, 248), (148, 163, 184), (100, 116, 139)
+VIOLET, BLUE, GREEN = (139, 124, 255), (56, 189, 248), (126, 226, 160)
+CARD, CARD_F, LINE = (18, 24, 38), (27, 35, 64), (35, 44, 71)
 
-def font(size, style="reg"):
-    return ImageFont.truetype({"reg": REG, "light": LIGHT, "med": MED}[style], size)
+def F(name, size): return ImageFont.truetype(str(FD / name), size)
+def lerp(a, b, t): return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
 
-def rr(d, box, radius, fill, outline=None, width=1):
-    d.rounded_rectangle(box, radius=radius, fill=fill, outline=outline, width=width)
-
-def text(d, xy, s, size, color, style="reg", anchor="la"):
-    if any(c in s for c in "☰▶◀▲‹"):
-        d.text(xy, s, font=ImageFont.truetype(DEJA, size), fill=color, anchor=anchor)
-    else:
-        d.text(xy, s, font=font(size, style), fill=color, anchor=anchor)
-
-def pill(d, cx, cy, label, fill, color, size=26, pad=28):
-    w = d.textlength(label, font=font(size, "med")) + pad * 2
-    h = size + 24
-    rr(d, (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2), h // 2, fill)
-    text(d, (cx, cy), label, size, color, "med", "mm")
-    return w
-
-def key_chip(d, x, cy, key, action):
-    kw = d.textlength(key, font=font(24, "med")) + 40
-    rr(d, (x, cy - 24, x + kw, cy + 24), 16, CARD_FOCUS, (51, 70, 92), 2)
-    text(d, (x + kw / 2, cy), key, 24, TEXT, "med", "mm")
-    text(d, (x + kw + 16, cy), action, 26, MUTED, anchor="lm")
-    return x + kw + 16 + d.textlength(action, font=font(26)) + 40
-
-def home_bg():
-    img = Image.new("RGB", (W, H), BG)
-    # diagonal base gradient + radial glows (drawn, like GlowView)
+def bg():
+    img = Image.new("RGB", (W, H))
+    px = img.load()
+    for y in range(H):
+        for x in range(0, W, 4):
+            c = lerp(INK1, INK2, (x / W + y / H) / 2)
+            for dx in range(4): px[x + dx, y] = c
+    img = img.convert("RGBA")
     glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     gd = ImageDraw.Draw(glow)
-    for i in range(60, 0, -1):
-        r = i * 26
-        gd.ellipse((1570 - r, -270 - r, 1570 + r, -270 + r),
-                   fill=(255, 122, 69, int(30 * (1 - i / 60))))
-        gd.ellipse((150 - r, 1240 - r, 150 + r, 1240 + r),
-                   fill=(46, 134, 171, int(24 * (1 - i / 60))))
-    glow = glow.filter(ImageFilter.GaussianBlur(90))
-    img.paste(Image.alpha_composite(img.convert("RGBA"), glow).convert("RGB"), (0, 0))
+    gd.ellipse([W - 700, -420, W + 300, 480], fill=(139, 124, 255, 42))
+    gd.ellipse([-420, H - 380, 520, H + 420], fill=(56, 189, 248, 30))
+    return Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(140)))
+
+def rr(d, box, r, fill, outline=None, width=1):
+    d.rounded_rectangle(box, radius=r, fill=fill, outline=outline, width=width)
+
+def pill(d, x, y, text, fill, color, font_size=25):
+    f = F("inter_medium.ttf", font_size)
+    w = d.textlength(text, font=f) + 44
+    rr(d, [x, y, x + w, y + 46], 23, fill)
+    d.text((x + 22, y + 8), text, font=f, fill=color)
+    return w
+
+def key_chip(d, x, y, key, action):
+    f, fa = F("inter_medium.ttf", 23), F("inter_regular.ttf", 24)
+    w = d.textlength(key, font=f) + 36
+    rr(d, [x, y, x + w, y + 42], 12, (27, 35, 64), LINE, 2)
+    d.text((x + 18, y + 7), key, font=f, fill=IVORY)
+    d.text((x + w + 16, y + 7), action, font=fa, fill=MUTED)
+    return w + 16 + d.textlength(action, font=fa) + 44
+
+BOOKMARKS = [
+    ("YouTube", "youtube.com", (59, 46, 122), (36, 27, 77)),
+    ("Google", "google.com", (20, 69, 107), (12, 42, 68)),
+    ("Twitch", "twitch.tv", (15, 81, 50), (9, 51, 31)),
+    ("Wikipedia", "en.wikipedia.org", (91, 33, 182), (59, 20, 120)),
+    ("BBC", "bbc.com", (131, 24, 67), (80, 15, 42)),
+    ("GitHub", "github.com", (17, 94, 89), (10, 58, 55)),
+]
+
+def card(img, x, y, w, h, title, domain, c1, c2, focused=False, add=False):
+    d = ImageDraw.Draw(img)
+    rr(d, [x, y, x + w, y + h], 36, CARD_F if focused else CARD,
+       VIOLET if focused else LINE, 4 if focused else 2)
+    well = 108
+    wx, wy = x + 34, y + (h - well) // 2
+    grad = Image.new("RGB", (well, well))
+    gp = grad.load()
+    for yy in range(well):
+        for xx in range(well): gp[xx, yy] = lerp(c1, c2, (xx + yy) / (2 * well))
+    mask = Image.new("L", (well, well), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, well, well], radius=28, fill=255)
+    img.paste(grad, (wx, wy), mask)
+    fav = pathlib.Path(f"/tmp/tela-assets/s2-{domain}.png")
+    if fav.exists() and not add:
+        icon = Image.open(fav).convert("RGBA").resize((76, 76), Image.LANCZOS)
+        img.paste(icon, (wx + 16, wy + 16), icon)
+    else:
+        letter = "+" if add else title[0]
+        f = F("inter_semibold.ttf", 52)
+        tw = d.textlength(letter, font=f)
+        d.text((wx + (well - tw) / 2, wy + 24), letter, font=f, fill=IVORY)
+    d.text((wx + well + 32, y + h / 2 - 46), title,
+           font=F("inter_medium.ttf", 34), fill=IVORY)
+    d.text((wx + well + 32, y + h / 2 + 4), domain,
+           font=F("inter_regular.ttf", 25), fill=MUTED)
+
+def home():
+    img = bg(); d = ImageDraw.Draw(img)
+    d.text((128, 62), "Tela", font=F("inter_bold.ttf", 58), fill=IVORY)
+    tw = d.textlength("Tela", font=F("inter_bold.ttf", 58))
+    d.text((128 + tw + 2, 62), ".", font=F("inter_bold.ttf", 58), fill=BLUE)
+    clock = "Tue 29 Dec  ·  11:42 PM"
+    cw = d.textlength(clock, font=F("inter_medium.ttf", 29))
+    pill(d, W - 128 - cw - 300, 72, "Shield on", (20, 48, 31), GREEN, 25)
+    d.text((W - 128 - cw, 80), clock, font=F("inter_medium.ttf", 29), fill=MUTED)
+    head = "What do you want to watch?"
+    f = F("inter_semibold.ttf", 66)
+    d.text(((W - d.textlength(head, font=f)) / 2, 196), head, font=f, fill=IVORY)
+    # search pill, focused
+    sx, sy, sw, sh = 348, 316, W - 696, 104
+    rr(d, [sx, sy, sx + sw, sy + sh], 52, CARD_F, VIOLET, 4)
+    d.ellipse([sx + 44, sy + 30, sx + 88, sy + 74], outline=MUTED, width=5)
+    d.line([sx + 82, sy + 68, sx + 102, sy + 88], fill=MUTED, width=6)
+    d.text((sx + 128, sy + 30), "Search Google or type an address",
+           font=F("inter_regular.ttf", 36), fill=MUTED)
+    d.text((128, 492), "B O O K M A R K S", font=F("inter_medium.ttf", 24), fill=MUTED)
+    hint = "Long-press a card to remove"
+    d.text((W - 128 - d.textlength(hint, font=F("inter_regular.ttf", 24)), 492),
+           hint, font=F("inter_regular.ttf", 24), fill=SLATE)
+    cw2, ch, gap, x0, y0 = 392, 188, 32, 128, 548
+    for i, (t, dom, c1, c2) in enumerate(BOOKMARKS):
+        card(img, x0 + (i % 4) * (cw2 + gap), y0 + (i // 4) * (ch + gap),
+             cw2, ch, t, dom, c1, c2, focused=(i == 0))
+    card(img, x0 + 2 * (cw2 + gap), y0 + ch + gap, cw2, ch,
+         "Add", "new bookmark", (35, 44, 71), (27, 35, 64), add=True)
+    x = 560
+    for k, a in [("Menu", "browser menu"), ("OK hold", "cursor mode"), ("Back", "go back")]:
+        x += key_chip(d, x, 1012, k, a)
+    img.convert("RGB").save(OUT / "tela-ui-home.png")
+
+def browsing():
+    img = Image.new("RGB", (W, H), (16, 20, 28)).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    # stand-in web page
+    rr(d, [220, 240, 1700, 760], 24, (8, 10, 16))
+    d.polygon([(900, 420), (900, 580), (1040, 500)], fill=(60, 70, 95))
+    d.text((220, 800), "Some video page on the open web",
+           font=F("inter_medium.ttf", 40), fill=(190, 200, 215))
+    # floating pill bar
+    rr(d, [56, 40, W - 56, 140], 40, (18, 24, 38, 235), LINE, 2)
+    x = 84
+    for label in ["‹ Back"]:
+        w = pill(d, x, 67, label, CARD, IVORY, 27); x += w + 18
+    rr(d, [x, 62, x + 980, 118], 28, CARD, LINE, 2)
+    d.text((x + 34, 74), "youtube.com/watch?v=…",
+           font=F("inter_regular.ttf", 28), fill=(203, 213, 225))
+    x += 1000
+    w = pill(d, x, 67, "Shield on", (20, 48, 31), GREEN, 26); x += w + 18
+    w = pill(d, x, 67, "Tabs (1)", CARD, IVORY, 26); x += w + 18
+    pill(d, x, 67, "☰ Menu", CARD, IVORY, 26)
+    # progress line
+    d.rectangle([0, 0, 1250, 5], fill=VIOLET)
+    # stream chip, gradient
+    chip_w, chip_h, cx, cy = 470, 84, (W - 470) // 2, H - 150
+    grad = Image.new("RGB", (chip_w, chip_h))
+    gp = grad.load()
+    for yy in range(chip_h):
+        for xx in range(chip_w): gp[xx, yy] = lerp(VIOLET, BLUE, xx / chip_w)
+    mask = Image.new("L", (chip_w, chip_h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, chip_w, chip_h], radius=42, fill=255)
+    img.paste(grad, (cx, cy), mask)
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([cx, cy, cx + chip_w, cy + chip_h], radius=42, outline=IVORY, width=3)
+    label = "▶  Play in player · HLS"
+    f = F("inter_semibold.ttf", 32)
+    d.text((cx + (chip_w - d.textlength(label, font=f)) / 2, cy + 22),
+           label, font=f, fill=(255, 255, 255))
+    img.convert("RGB").save(OUT / "tela-ui-browsing.png")
+
+def player():
+    img = gradient_scene(); d = ImageDraw.Draw(img)
+    # scrim
+    scrim = Image.new("RGBA", (W, 460), (0, 0, 0, 0))
+    sp = scrim.load()
+    for y in range(460):
+        a = int(235 * (y / 460) ** 1.4)
+        for x in range(0, W, 4):
+            for dx in range(4): sp[x + dx, y] = (3, 4, 8, a)
+    img.paste(scrim, (0, H - 460), scrim)
+    d = ImageDraw.Draw(img)
+    d.text((96, H - 300), "A very watchable video",
+           font=F("inter_semibold.ttf", 54), fill=IVORY)
+    tw = d.textlength("A very watchable video", font=F("inter_semibold.ttf", 54))
+    pill(d, 96 + tw + 36, H - 288, "1080p", VIOLET, (255, 255, 255), 25)
+    # seek bar
+    bx, bw, by = 96, W - 192, H - 196
+    rr(d, [bx, by, bx + bw, by + 12], 6, (255, 255, 255, 70))
+    rr(d, [bx, by, bx + bw * 0.42, by + 12], 6, VIOLET)
+    kx = bx + bw * 0.42
+    d.ellipse([kx - 16, by - 10, kx + 16, by + 22], fill=IVORY)
+    d.text((bx, by + 34), "12:34", font=F("inter_medium.ttf", 27), fill=IVORY)
+    right = "29:58  ·  -17:24"
+    d.text((bx + bw - d.textlength(right, font=F("inter_medium.ttf", 27)), by + 34),
+           right, font=F("inter_medium.ttf", 27), fill=MUTED)
+    x = 96
+    for k, a in [("OK", "play / pause"), ("◀ ▶", "seek 10s"), ("▲", "quality · audio · subtitles"), ("Back", "web page")]:
+        x += key_chip(d, x, H - 96, k, a)
+    img.convert("RGB").save(OUT / "tela-ui-player.png")
+
+def gradient_scene():
+    img = Image.new("RGB", (W, H))
+    px = img.load()
+    for y in range(H):
+        for x in range(0, W, 4):
+            c = lerp((24, 32, 64), (6, 8, 18), y / H)
+            for dx in range(4): px[x + dx, y] = c
+    img = img.convert("RGBA")
+    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse([W // 2 - 520, 60, W // 2 + 520, 700],
+                                 fill=(139, 124, 255, 46))
+    return Image.alpha_composite(img, glow.filter(ImageFilter.GaussianBlur(120)))
+
+def panel():
+    img = browsing_base(); d = ImageDraw.Draw(img)
+    d.rectangle([0, 0, W, H], fill=(0, 0, 0, 150))
+    px0 = W - 880
+    rr(d, [px0, 0, W + 60, H], 44, (13, 18, 32), LINE, 2)
+    d.text((px0 + 64, 64), "Settings", font=F("inter_semibold.ttf", 50), fill=IVORY)
+    d.text((px0 + 64, 136), "81,046 filter rules · bundled lists",
+           font=F("inter_regular.ttf", 27), fill=MUTED)
+    rows = [
+        ("Ad blocking (shield)", "On", GREEN, (20, 48, 31), True),
+        ("Search engine", "Google", MUTED, CARD, False),
+        ("Desktop sites by default", "On", GREEN, (20, 48, 31), False),
+        ("Video quality cap", "1080p", MUTED, CARD, False),
+        ("Player diagnostics overlay", "Off", (242, 139, 130), (51, 26, 26), False),
+        ("Filter lists", "Update", MUTED, CARD, False),
+        ("Clear browsing data", None, MUTED, CARD, False),
+        ("About Tela", "0.1.2", MUTED, CARD, False),
+    ]
+    y = 216
+    for label, value, vc, vf, focused in rows:
+        rr(d, [px0 + 52, y, W - 52, y + 88], 26,
+           (35, 46, 82) if focused else (20, 27, 46),
+           VIOLET if focused else None, 4 if focused else 1)
+        d.text((px0 + 92, y + 24), label, font=F("inter_medium.ttf", 32), fill=IVORY)
+        if value:
+            f = F("inter_medium.ttf", 25)
+            w = d.textlength(value, font=f) + 44
+            pill(d, W - 52 - w - 28, y + 21, value, vf, vc, 25)
+        y += 108
+    key_chip(d, px0 + 64, H - 84, "Back", "close")
+    img.convert("RGB").save(OUT / "tela-ui-panel.png")
+
+def browsing_base():
+    img = Image.new("RGB", (W, H), (16, 20, 28)).convert("RGBA")
+    d = ImageDraw.Draw(img)
+    rr(d, [220, 240, 1300, 760], 24, (8, 10, 16))
+    d.text((220, 800), "Some video page on the open web",
+           font=F("inter_medium.ttf", 40), fill=(190, 200, 215))
     return img
 
-# ---------- 1. Homepage ----------
-img = home_bg()
-d = ImageDraw.Draw(img)
-x = 128
-text(d, (x, 72), "Tela", 60, (255, 255, 255), "light")
-text(d, (x + d.textlength("Tela", font=font(60, "light")), 72), ".", 60, ACCENT, "light")
-pill(d, W - 128 - 250, 104, "Shield on", (20, 48, 31), GREEN)
-text(d, (W - 128, 104), "10:42 PM", 32, MUTED, anchor="rm")
-text(d, (W // 2, 226), "What do you want to watch?", 72, (255, 255, 255), "light", "ma")
-sy = 346
-rr(d, (348, sy, W - 348, sy + 124), 62, CARD_FOCUS, ACCENT, 4)   # focused search pill
-d.ellipse((404, sy + 38, 452, sy + 86), outline=MUTED, width=5)
-d.line((446, sy + 80, 466, sy + 100), fill=MUTED, width=6)
-text(d, (500, sy + 62), "Search Google or type an address", 40, MUTED, anchor="lm")
-by = sy + 124 + 60
-text(d, (x, by), "B O O K M A R K S", 26, MUTED, "med")
-text(d, (W - 128, by), "Long-press a card to remove", 26, (94, 107, 120), anchor="ra")
-bookmarks = [("YouTube", "youtube.com"), ("Google", "google.com"),
-             ("Twitch", "twitch.tv"), ("Wikipedia", "en.wikipedia.org"),
-             ("BBC", "bbc.com"), ("GitHub", "github.com")]
-tile_w, tile_h, ty = 252, 272, by + 62
-for i, (name, domain) in enumerate(bookmarks):
-    tx = x + 12 + i * (tile_w + 24)
-    rr(d, (tx, ty, tx + tile_w, ty + tile_h), 36, CARD, BORDER, 2)
-    cx, cy = tx + tile_w // 2, ty + 40 + 58
-    for yy in range(cy - 58, cy + 58):
-        t = (yy - (cy - 58)) / 116
-        col = tuple(int(GRADIENTS[i][0][k] + (GRADIENTS[i][1][k] - GRADIENTS[i][0][k]) * t)
-                    for k in range(3))
-        half = int((58 ** 2 - (yy - cy) ** 2) ** 0.5)
-        d.line((cx - half, yy, cx + half, yy), fill=col)
-    text(d, (cx, cy), name[0], 52, (255, 255, 255), "med", "mm")
-    text(d, (cx, ty + 40 + 116 + 24), name, 32, TEXT, anchor="ma")
-    text(d, (cx, ty + 40 + 116 + 70), domain, 24, MUTED, anchor="ma")
-ay = ty + tile_h + 24
-rr(d, (x + 12, ay, x + 12 + tile_w, ay + tile_h), 36, (16, 24, 33))
-for i in range(0, tile_w, 22):  # dashed border
-    d.line((x + 12 + i, ay, min(x + 24 + i, x + 12 + tile_w), ay), fill=(51, 70, 92), width=2)
-    d.line((x + 12 + i, ay + tile_h, min(x + 24 + i, x + 12 + tile_w), ay + tile_h),
-           fill=(51, 70, 92), width=2)
-cx, cy = x + 12 + tile_w // 2, ay + 40 + 58
-d.ellipse((cx - 58, cy - 58, cx + 58, cy + 58), fill=CARD_FOCUS)
-text(d, (cx, cy), "+", 60, MUTED, anchor="mm")
-text(d, (cx, ay + 40 + 116 + 24), "Add", 32, MUTED, anchor="ma")
-text(d, (cx, ay + 40 + 116 + 70), "new bookmark", 24, (94, 107, 120), anchor="ma")
-# hint chips, centred
-chips = [("Menu", "browser menu"), ("OK hold", "cursor mode"), ("Back", "go back")]
-total = sum(d.textlength(k, font=font(24, "med")) + 40 + 16 +
-            d.textlength(a, font=font(26)) + 40 for k, a in chips) - 40
-hx = (W - total) / 2
-for k, a in chips:
-    hx = key_chip(d, hx, H - 56, k, a)
-img.save("/home/hatch/workspace/your_files/tela-ui-home.png")
-
-# ---------- 2. Browsing (floating bar + play chip over a web page) ----------
-img = Image.new("RGB", (W, H), (245, 246, 248))
-d = ImageDraw.Draw(img)
-rr(d, (240, 260, 1680, 780), 16, (30, 34, 44))
-d.polygon([(900, 450), (900, 590), (1020, 520)], fill=(255, 255, 255))
-text(d, (240, 820), "Some video page on the open web", 44, (25, 28, 34))
-text(d, (240, 888), "The page owns the full screen. Tela's bar floats and auto-hides; "
-                    "the chip appears when a stream is detected.", 30, (95, 102, 112))
-# floating pill bar
-bar = Image.new("RGBA", (W - 112, 104), (0, 0, 0, 0))
-bd = ImageDraw.Draw(bar)
-bd.rounded_rectangle((0, 0, W - 112, 104), radius=44, fill=(20, 29, 39, 230),
-                    outline=(42, 58, 77, 255), width=2)
-img.paste(bar, (56, 40), bar)
-d = ImageDraw.Draw(img)
-def bar_btn(bx, label, w, fill=CARD, color=TEXT, outline=BORDER):
-    rr(d, (bx, 56, bx + w, 128), 36, fill, outline, 2)
-    text(d, (bx + w // 2, 92), label, 30, color, anchor="mm")
-    return bx + w + 16
-bx = bar_btn(76, "‹ Back", 180)
-rr(d, (bx, 56, 1120, 128), 36, CARD, BORDER, 2)
-text(d, (bx + 36, 92), "https://example.com/watch?v=…", 30, LABEL, anchor="lm")
-bx = bar_btn(1136, "Shield on", 230, (20, 48, 31), GREEN, (20, 48, 31))
-bx = bar_btn(bx, "Tabs (2)", 190)
-bar_btn(bx, "☰ Menu", 200)
-# stream chip with shadow
-chip_w, chip_h = 440, 92
-cx0, cy0 = (W - chip_w) // 2, H - 80 - chip_h
-rr(d, (cx0, cy0 + 8, cx0 + chip_w, cy0 + chip_h + 8), 46, (0, 0, 0))
-rr(d, (cx0, cy0, cx0 + chip_w, cy0 + chip_h), 46, ACCENT)
-text(d, (W // 2, cy0 + chip_h // 2), "▶  Play in player · HLS", 32, (26, 14, 6), "med", "mm")
-# cursor ring
-d.ellipse((1462, 302, 1526, 366), fill=(0, 0, 0))
-d.ellipse((1460, 300, 1524, 364), outline=ACCENT, width=6)
-d.ellipse((1468, 308, 1516, 356), outline=(255, 255, 255), width=2)
-d.ellipse((1486, 326, 1498, 338), fill=(255, 255, 255))
-img.save("/home/hatch/workspace/your_files/tela-ui-browsing.png")
-
-# ---------- 3. Native player overlay ----------
-img = Image.new("RGB", (W, H), (8, 10, 16))
-d = ImageDraw.Draw(img)
-for i in range(H):
-    t = i / H
-    d.line([(0, i), (W, i)], fill=(int(18 + 40 * t), int(26 + 30 * t), int(48 + 20 * t)))
-d.ellipse((1380, 140, 1560, 320), fill=(233, 196, 106))
-scrim = Image.new("RGBA", (W, 430), (0, 0, 0, 0))
-sd = ImageDraw.Draw(scrim)
-for i in range(430):
-    sd.line([(0, i), (W, i)], fill=(0, 0, 0, int(235 * (i / 430) ** 1.4)))
-img.paste(scrim, (0, H - 430), scrim)
-d = ImageDraw.Draw(img)
-text(d, (96, H - 300), "The stream you were watching", 48, (255, 255, 255), "light")
-pill(d, W - 96 - 70, H - 272, "1080p", ACCENT, (26, 14, 6))
-rr(d, (96, H - 196, W - 96, H - 184), 6, (255, 255, 255))
-# translucent track: redraw dimmer
-rr(d, (96, H - 196, W - 96, H - 184), 6, (110, 112, 118))
-prog_x = 96 + int((W - 192) * 0.42)
-rr(d, (96, H - 196, prog_x, H - 184), 6, ACCENT)
-d.ellipse((prog_x - 16, H - 206, prog_x + 16, H - 174), fill=ACCENT,
-          outline=(255, 255, 255), width=4)
-text(d, (96, H - 148), "42:17  /  1:40:05   ·   57:48 left", 30, LABEL)
-hx = 96
-for k, a in [("OK", "play / pause"), ("◀ ▶", "seek 10s"),
-             ("▲", "quality · audio · subtitles"), ("Back", "exit")]:
-    hx = key_chip(d, hx, H - 70, k, a)
-img.save("/home/hatch/workspace/your_files/tela-ui-player.png")
-
-# ---------- 4. Settings side panel over browsing ----------
-img = Image.new("RGB", (W, H), (245, 246, 248))
-d = ImageDraw.Draw(img)
-rr(d, (240, 260, 1400, 780), 16, (30, 34, 44))
-text(d, (240, 820), "Some video page on the open web", 44, (25, 28, 34))
-dim = Image.new("RGBA", (W, H), (0, 0, 0, 153))
-img.paste(dim, (0, 0), dim)
-d = ImageDraw.Draw(img)
-px = W - 880
-d.rounded_rectangle((px, 0, W + 48, H), radius=48, fill=(16, 24, 34),
-                    outline=(38, 54, 74), width=2)
-text(d, (px + 60, 64), "Settings", 48, (255, 255, 255), "light")
-text(d, (px + 60, 132), "81,046 filter rules · bundled lists", 28, MUTED)
-rows = [("Ad blocking (shield)", "On"), ("Search engine", "Google"),
-        ("Desktop sites by default", "On"), ("Video quality cap", "1080p"),
-        ("Player diagnostics overlay", "Off"), ("Filter lists", "Update"),
-        ("Clear browsing data", None), ("About Tela", "0.1.1")]
-ry = 196
-for i, (label, value) in enumerate(rows):
-    focused = i == 0
-    rr(d, (px + 60, ry, W - 60, ry + 88), 28,
-       (36, 52, 74) if focused else (22, 32, 44),
-       ACCENT if focused else None, 4 if focused else 1)
-    text(d, (px + 96, ry + 44), label, 32, TEXT, anchor="lm")
-    if value:
-        fill, color = ((20, 48, 31), GREEN) if value == "On" else \
-            ((51, 26, 26), (242, 139, 130)) if value == "Off" else \
-            (CARD_FOCUS, LABEL)
-        w = d.textlength(value, font=font(26, "med")) + 56
-        pill(d, W - 60 - 28 - w / 2, ry + 44, value, fill, color)
-    ry += 104
-key_chip(d, px + 60, H - 56, "Back", "close")
-img.save("/home/hatch/workspace/your_files/tela-ui-panel.png")
-print("done")
+if __name__ == "__main__":
+    home(); browsing(); player(); panel()
+    print("mockups written to", OUT)

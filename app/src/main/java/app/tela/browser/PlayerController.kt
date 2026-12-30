@@ -98,10 +98,10 @@ class PlayerController(
     }
     private val qualityBadge = TextView(context).apply {
         text = "Auto"
-        setTextColor(0xFF1A0E06.toInt())
+        setTextColor(0xFFFFFFFF.toInt())
         textSize = 13f
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = rounded(0xFFFF7A45.toInt())
+        background = rounded(0xFF8B7CFF.toInt())
         setPadding(dp(12), dp(4), dp(12), dp(4))
     }
     private val seekBar = SeekBar(context).apply {
@@ -111,7 +111,7 @@ class PlayerController(
         max = 1000
         val track = rounded(0x59FFFFFF, radius = 999)
         val progress = ClipDrawable(
-            rounded(0xFFFF7A45.toInt(), radius = 999),
+            rounded(0xFF8B7CFF.toInt(), radius = 999),
             Gravity.START,
             ClipDrawable.HORIZONTAL
         )
@@ -121,7 +121,7 @@ class PlayerController(
         }
         thumb = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(0xFFFF7A45.toInt())
+            setColor(0xFF8B7CFF.toInt())
             setStroke(dp(2), Color.WHITE)
             setSize(dp(16), dp(16))
         }
@@ -131,7 +131,7 @@ class PlayerController(
         ).apply { setMargins(0, dp(14), 0, dp(6)) }
     }
     private val timeView = TextView(context).apply {
-        setTextColor(0xFFC7D0D9.toInt())
+        setTextColor(0xFFCBD5E1.toInt())
         textSize = 15f
         layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     }
@@ -149,14 +149,14 @@ class PlayerController(
             gravity = Gravity.CENTER_VERTICAL
             addView(TextView(context).apply {
                 text = key
-                setTextColor(0xFFE6ECF2.toInt())
+                setTextColor(0xFFF2F4F8.toInt())
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(8).toFloat()
-                    setColor(0xFF1D2A38.toInt())
-                    setStroke(dp(1), 0xFF33465C.toInt())
+                    setColor(0xFF1B2340.toInt())
+                    setStroke(dp(1), 0xFF2E3A5F.toInt())
                 }
                 setPadding(dp(10), dp(4), dp(10), dp(4))
             })
@@ -175,7 +175,7 @@ class PlayerController(
         visibility = View.GONE
     }
     private val bufferingSpinner = ProgressBar(context).apply {
-        indeterminateTintList = ColorStateList.valueOf(0xFFFF7A45.toInt())
+        indeterminateTintList = ColorStateList.valueOf(0xFF8B7CFF.toInt())
         layoutParams = FrameLayout.LayoutParams(dp(64), dp(64), Gravity.CENTER)
         visibility = View.GONE
     }
@@ -239,6 +239,7 @@ class PlayerController(
             ).apply { setMargins(dp(28), dp(24), 0, 0) }
         )
         container.addView(overlay)
+        UiFonts.apply(container)
         container.visibility = View.GONE
     }
 

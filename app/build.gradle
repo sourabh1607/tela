@@ -17,9 +17,19 @@ android {
         applicationId "app.tela.browser"
         minSdk 26
         targetSdk 36
-        versionCode 2
-        versionName "0.1.1"
+        versionCode 3
+        versionName "0.1.2"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }
+
+    // Instrumentation tests run against a release-derived build type so the
+    // test APK carries the same signature as the shipped APK (Test Lab
+    // requirement), but the test APK itself must NOT be minified: R8
+    // stripped/renamed kotlin.* in the test APK while the shipped app APK
+    // has its own renamed stdlib, so AndroidJUnitRunner died with
+    // NoClassDefFoundError: Lkotlin/jvm/internal/Lambda; before any test ran
+    // (Test Lab, 30 Dec 2026). releaseTest below is release minus shrinking.
+    testBuildType "releaseTest"
 
     signingConfigs {
         release {
@@ -37,9 +47,19 @@ android {
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+            testProguardFiles "proguard-rules.pro"
             if (keystorePropsFile.exists()) {
                 signingConfig signingConfigs.release
             }
+        }
+        // Test-only twin of release: same signing config (inherited), no
+        // minification/shrinking so the instrumentation APK ships intact
+        // kotlin.*, androidx.test and JUnit classes. Never shipped; the
+        // release variant above is unchanged.
+        releaseTest {
+            initWith release
+            minifyEnabled false
+            shrinkResources false
         }
         debug {
             minifyEnabled false
@@ -56,6 +76,11 @@ android {
         }
     }
 
+    testOptions {
+        unitTests {
+            includeAndroidResources = true
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -83,4 +108,10 @@ dependencies {
     implementation "androidx.media3:media3-datasource:1.5.1"
     implementation "androidx.media3:media3-database:1.5.1"
     testImplementation "junit:junit:4.13.2"
+    testImplementation "org.robolectric:robolectric:4.14.1"
+    androidTestImplementation "androidx.test:runner:1.6.2"
+    androidTestImplementation "androidx.test:core:1.6.1"
+    // Package the Kotlin stdlib into the test APK itself. The shipped app
+    // APK's stdlib is R8-renamed, so the runner cannot borrow it by name.
+    androidTestImplementation "org.jetbrains.kotlin:kotlin-stdlib:2.4.20"
 }

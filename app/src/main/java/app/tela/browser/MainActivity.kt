@@ -15,6 +15,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.net.http.SslError
+import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
@@ -26,9 +27,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -41,6 +45,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
@@ -48,6 +53,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.util.UnstableApi
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,12 +96,32 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var browsing = false
-    private var blockedOnPage = 0
+
+    // Written on the UI thread only; read from the WebView intercept thread
+    // and the JS-bridge thread. Those threads must never touch the WebView
+    // itself (v0.1.1 crash: shieldOnForCurrentSite() read webView.url off
+    // the UI thread on the first subresource request of every page).
+    @Volatile
+    private var currentPageUrl: String = ""
+
+    @Volatile
+    private var currentPageTitle: String = ""
+
+    private val blockedOnPage = AtomicInteger(0)
+
+    @Volatile
     private var streamCandidate: StreamCandidate? = null
     private var cursorMode = false
     private var fullscreenView: View? = null
     private var fullscreenCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackAtHome = 0L
+
+    // Which route delivered the last Back press, and when. Used only to
+    // drop a duplicate delivery of the SAME press via the other route
+    // (see handleBackPress); same-route repeats (long-press) pass through.
+    private var lastBackSource: String? = null
+    private var lastBackHandledAt = 0L
+    private var backInvokedCallback: OnBackInvokedCallback? = null
     private var suppressCenterUp = false
     private var errorDialogShownFor: String? = null
 
@@ -112,9 +139,12 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashBreadcrumb()
+        UiFonts.init(this)
         store = Store(this)
         buildUi()
-        setupWebView()
+        UiFonts.apply(root)
+        setupWebView(webView)
         player = PlayerController(this, playerContainer, store) {
             // Back from the native player: unfreeze the page.
             webView.resumeTimers()
@@ -128,8 +158,44 @@ class MainActivity : Activity() {
         handler.post(clockTick)
         searchBox.requestFocus()
 
+        registerBackCallback()
+
         val intentUrl = intent?.dataString
         if (!intentUrl.isNullOrBlank()) openUrl(intentUrl)
+        lastCrashSummary()?.let {
+            Toast.makeText(this, "Tela crashed last time: $it", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * Tiny crash breadcrumb: remember the last uncaught exception (thread +
+     * top frames) so a crash on the TV leaves evidence we can read in
+     * Settings → About instead of guessing. No dependencies, no telemetry —
+     * the file never leaves the TV.
+     */
+    private fun installCrashBreadcrumb() {
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                val frames = error.stackTrace.take(6)
+                    .joinToString("\n") { "  at $it" }
+                File(filesDir, CRASH_FILE).writeText(
+                    "${Date()} thread=${thread.name}\n" +
+                        "${error.javaClass.name}: ${error.message}\n$frames"
+                )
+            } catch (ignored: Throwable) {
+                // Never let the breadcrumb handler mask the real crash.
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    private fun lastCrashSummary(): String? = try {
+        val file = File(filesDir, CRASH_FILE)
+        if (!file.exists()) null
+        else file.readLines().getOrNull(1)?.take(120)
+    } catch (e: Throwable) {
+        null
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -150,8 +216,9 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        player.release()
-        webView.destroy()
+        unregisterBackCallback()
+        if (::player.isInitialized) player.release()
+        if (::webView.isInitialized) webView.destroy()
         super.onDestroy()
     }
 
@@ -182,7 +249,7 @@ class MainActivity : Activity() {
             )
             addState(
                 intArrayOf(),
-                rounded(CARD, 0xFF22303F.toInt(), radius, strokeWidth = 1)
+                rounded(CARD, 0xFF232C47.toInt(), radius, strokeWidth = 1)
             )
         }
 
@@ -214,11 +281,11 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             val keyView = TextView(this@MainActivity).apply {
                 text = key
-                setTextColor(0xFFE6ECF2.toInt())
+                setTextColor(0xFFF2F4F8.toInt())
                 textSize = 12f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 background = rounded(
-                    0xFF1D2A38.toInt(), 0xFF33465C.toInt(), radius = 8, strokeWidth = 1
+                    0xFF1B2340.toInt(), 0xFF2E3A5F.toInt(), radius = 8, strokeWidth = 1
                 )
                 setPadding(dp(10), dp(4), dp(10), dp(4))
             }
@@ -235,7 +302,7 @@ class MainActivity : Activity() {
     private fun barButton(label: String, onClick: () -> Unit): Button =
         Button(this).apply {
             text = label
-            setTextColor(0xFFE6ECF2.toInt())
+            setTextColor(0xFFF2F4F8.toInt())
             textSize = 15f
             isAllCaps = false
             stateListAnimator = null
@@ -253,7 +320,7 @@ class MainActivity : Activity() {
         root = FrameLayout(this).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.TL_BR,
-                intArrayOf(0xFF101B28.toInt(), BG, 0xFF080C11.toInt())
+                intArrayOf(0xFF0E1430.toInt(), BG, 0xFF05070D.toInt())
             )
         }
         root.addView(
@@ -275,13 +342,13 @@ class MainActivity : Activity() {
         }
         val wordmark = TextView(this).apply {
             text = "Tela"
-            setTextColor(Color.WHITE)
-            textSize = 30f
+            setTextColor(0xFFF2F4F8.toInt())
+            textSize = 32f
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         }
         val wordmarkDot = TextView(this).apply {
             text = "."
-            setTextColor(ACCENT)
+            setTextColor(ACCENT2)
             textSize = 30f
             typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
         }
@@ -309,6 +376,7 @@ class MainActivity : Activity() {
             setPadding(0, dp(28), 0, dp(18))
         }
         searchBox = EditText(this).apply {
+            contentDescription = "Search or address"
             hint = "Search Google or type an address"
             setHintTextColor(MUTED)
             setTextColor(Color.WHITE)
@@ -348,13 +416,13 @@ class MainActivity : Activity() {
         }
         val bookmarksHint = TextView(this).apply {
             text = "Long-press a card to remove"
-            setTextColor(0xFF5E6B78.toInt())
+            setTextColor(0xFF64748B.toInt())
             textSize = 13f
         }
         bookmarksHeader.addView(bookmarksLabel)
         bookmarksHeader.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         bookmarksHeader.addView(bookmarksHint)
-        bookmarksGrid = GridLayout(this).apply { columnCount = 6 }
+        bookmarksGrid = GridLayout(this).apply { columnCount = 4 }
         val bookmarksScroll = ScrollView(this).apply {
             addView(bookmarksGrid)
             isVerticalScrollBarEnabled = false
@@ -381,20 +449,13 @@ class MainActivity : Activity() {
 
         // Browser: WebView with a floating pill top bar and a stream chip.
         browserContainer = FrameLayout(this)
-        webView = WebView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            isFocusable = true
-            isFocusableInTouchMode = true
-        }
+        webView = createWebView()
         browserContainer.addView(webView)
 
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(0xE6141D27.toInt(), 0xFF2A3A4D.toInt(), radius = 22, strokeWidth = 1)
+            background = rounded(0xE6121826.toInt(), 0xFF26314F.toInt(), radius = 22, strokeWidth = 1)
             elevation = dp(16).toFloat()
             setPadding(dp(10), dp(8), dp(10), dp(8))
             layoutParams = FrameLayout.LayoutParams(
@@ -407,7 +468,7 @@ class MainActivity : Activity() {
             if (webView.canGoBack()) webView.goBack() else showHome()
         }
         addressView = TextView(this).apply {
-            setTextColor(0xFFC7D0D9.toInt())
+            setTextColor(0xFFCBD5E1.toInt())
             textSize = 15f
             setSingleLine(true)
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -444,7 +505,7 @@ class MainActivity : Activity() {
 
         streamChip = Button(this).apply {
             text = "▶  Play in player"
-            setTextColor(0xFF1A0E06.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             isAllCaps = false
@@ -452,7 +513,7 @@ class MainActivity : Activity() {
             background = StateListDrawable().apply {
                 addState(
                     intArrayOf(android.R.attr.state_focused),
-                    rounded(0xFFFF8F5C.toInt(), Color.WHITE, radius = 999)
+                    rounded(0xFFA78BFA.toInt(), Color.WHITE, radius = 999)
                 )
                 addState(intArrayOf(), rounded(ACCENT, radius = 999))
             }
@@ -497,8 +558,8 @@ class MainActivity : Activity() {
                     dp(24).toFloat(), dp(24).toFloat(), 0f, 0f,
                     0f, 0f, dp(24).toFloat(), dp(24).toFloat()
                 )
-                setColor(0xFF101822.toInt())
-                setStroke(dp(1), 0xFF26364A.toInt())
+                setColor(0xFF0D1220.toInt())
+                setStroke(dp(1), 0xFF263157.toInt())
             }
             elevation = dp(24).toFloat()
             setPadding(dp(30), dp(32), dp(30), dp(24))
@@ -591,12 +652,12 @@ class MainActivity : Activity() {
             if (w == 0f) return
             paint.shader = RadialGradient(
                 w * 0.82f, -h * 0.25f, w * 0.75f,
-                0x1FFF7A45, 0x00FF7A45, Shader.TileMode.CLAMP
+                0x268B7CFF, 0x008B7CFF, Shader.TileMode.CLAMP
             )
             canvas.drawRect(0f, 0f, w, h, paint)
             paint.shader = RadialGradient(
                 w * 0.08f, h * 1.15f, w * 0.7f,
-                0x1A2E86AB, 0x002E86AB, Shader.TileMode.CLAMP
+                0x2238BDF8, 0x0038BDF8, Shader.TileMode.CLAMP
             )
             canvas.drawRect(0f, 0f, w, h, paint)
         }
@@ -621,7 +682,7 @@ class MainActivity : Activity() {
     }
 
     private fun updateHomeStatus() {
-        clockView.text = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date())
+        clockView.text = SimpleDateFormat("EEE d MMM  ·  h:mm a", Locale.getDefault()).format(Date())
         if (store.shieldEnabled) {
             homeShieldPill.text = "Shield on"
             homeShieldPill.setTextColor(GREEN)
@@ -639,65 +700,97 @@ class MainActivity : Activity() {
             bookmarksGrid.addView(bookmarkTile(bookmark))
         }
         bookmarksGrid.addView(addBookmarkTile())
+        UiFonts.apply(bookmarksGrid)
     }
 
     private fun tileLayout(): LinearLayout = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER_HORIZONTAL
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
         isFocusable = true
-        background = focusableBackground(radius = 18)
+        background = focusableBackground(radius = 20)
         elevation = dp(2).toFloat()
-        setPadding(dp(12), dp(20), dp(12), dp(16))
+        setPadding(dp(20), dp(18), dp(20), dp(18))
         layoutParams = GridLayout.LayoutParams().apply {
-            // Fit all 6 columns inside the homepage padding at any TV density
-            // (a 1080p TV is ~960dp wide; fixed 168dp tiles would clip).
+            // 4 wide cinematic cards, fitted inside the homepage padding at
+            // any TV density (a 1080p TV is ~960dp wide).
             val widthDp = resources.displayMetrics.widthPixels /
                 resources.displayMetrics.density
-            val tileDp = ((widthDp - 128 - 72) / 6).toInt().coerceIn(104, 168)
+            val tileDp = ((widthDp - 128 - 64) / 4).toInt().coerceIn(150, 280)
             width = dp(tileDp)
-            height = ViewGroup.LayoutParams.WRAP_CONTENT
-            setMargins(dp(6), dp(6), dp(6), dp(6))
+            height = dp(104)
+            setMargins(dp(8), dp(8), dp(8), dp(8))
         }
-        focusScale(this, 1.05f)
+        focusScale(this, 1.04f)
     }
+
+    /** Rounded-square well that holds a favicon, letter behind as fallback. */
+    private fun iconWell(letter: String, colors: IntArray): FrameLayout {
+        val well = FrameLayout(this).apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, colors
+            ).apply { cornerRadius = dp(16).toFloat() }
+            layoutParams = LinearLayout.LayoutParams(dp(60), dp(60))
+        }
+        val letterView = TextView(this).apply {
+            text = letter
+            setTextColor(Color.WHITE)
+            textSize = 26f
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        val favicon = ImageView(this).apply {
+            visibility = View.GONE
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER)
+        }
+        well.addView(letterView)
+        well.addView(favicon)
+        well.tag = favicon
+        return well
+    }
+
+    private fun cardTexts(title: String, domain: String): LinearLayout =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), 0, 0, 0)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+            addView(TextView(this@MainActivity).apply {
+                text = title
+                setTextColor(0xFFF2F4F8.toInt())
+                textSize = 18f
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+            addView(TextView(this@MainActivity).apply {
+                text = domain
+                setTextColor(MUTED)
+                textSize = 13f
+                setSingleLine(true)
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(3), 0, 0)
+            })
+        }
 
     private fun bookmarkTile(bookmark: Bookmark): View {
         val tile = tileLayout()
         val colors = TILE_GRADIENTS[
             Math.abs(bookmark.url.hashCode()) % TILE_GRADIENTS.size
         ]
-        val letter = TextView(this).apply {
-            text = bookmark.title.take(1).uppercase()
-            setTextColor(Color.WHITE)
-            textSize = 26f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            gravity = Gravity.CENTER
-            background = GradientDrawable(
-                GradientDrawable.Orientation.TL_BR, colors
-            ).apply { shape = GradientDrawable.OVAL }
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
-        }
-        val label = TextView(this).apply {
-            text = bookmark.title
-            setTextColor(0xFFE6ECF2.toInt())
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setSingleLine(true)
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, dp(12), 0, 0)
-        }
-        val domain = TextView(this).apply {
-            text = Urls.hostOf(bookmark.url).removePrefix("www.")
-            setTextColor(MUTED)
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setSingleLine(true)
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(0, dp(2), 0, 0)
-        }
-        tile.addView(letter)
-        tile.addView(label)
-        tile.addView(domain)
+        val well = iconWell(bookmark.title.take(1).uppercase(), colors)
+        tile.addView(well)
+        tile.addView(
+            cardTexts(
+                bookmark.title,
+                Urls.hostOf(bookmark.url).removePrefix("www.")
+            )
+        )
+        tile.contentDescription = "Bookmark ${bookmark.title}"
+        Favicons.load(this, Urls.hostOf(bookmark.url), well.tag as ImageView)
         tile.setOnClickListener { openUrl(bookmark.url) }
         tile.setOnLongClickListener {
             AlertDialog.Builder(this)
@@ -721,7 +814,7 @@ class MainActivity : Activity() {
                 intArrayOf(android.R.attr.state_focused),
                 GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(20).toFloat()
                     setColor(CARD_FOCUS)
                     setStroke(dp(2), ACCENT)
                 }
@@ -730,40 +823,15 @@ class MainActivity : Activity() {
                 intArrayOf(),
                 GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(18).toFloat()
-                    setColor(0x80141D27.toInt())
-                    setStroke(dp(1), 0xFF33465C.toInt(), dp(6).toFloat(), dp(5).toFloat())
+                    cornerRadius = dp(20).toFloat()
+                    setColor(0x80121826.toInt())
+                    setStroke(dp(1), 0xFF2E3A5F.toInt(), dp(6).toFloat(), dp(5).toFloat())
                 }
             )
         }
-        val plus = TextView(this).apply {
-            text = "+"
-            setTextColor(MUTED)
-            textSize = 30f
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(CARD_FOCUS)
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
-        }
-        val label = TextView(this).apply {
-            text = "Add"
-            setTextColor(MUTED)
-            textSize = 16f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(12), 0, 0)
-        }
-        val domain = TextView(this).apply {
-            text = "new bookmark"
-            setTextColor(0xFF5E6B78.toInt())
-            textSize = 12f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(2), 0, 0)
-        }
-        tile.addView(plus)
-        tile.addView(label)
-        tile.addView(domain)
+        val well = iconWell("+", intArrayOf(0xFF232C47.toInt(), 0xFF1B2340.toInt()))
+        tile.addView(well)
+        tile.addView(cardTexts("Add", "new bookmark"))
         tile.setOnClickListener { showAddBookmarkDialog() }
         return tile
     }
@@ -791,6 +859,8 @@ class MainActivity : Activity() {
         browsing = true
         homeContainer.visibility = View.GONE
         browserContainer.visibility = View.VISIBLE
+        currentPageUrl = url
+        currentPageTitle = ""
         tabs[currentTab].url = url
         applyUserAgentFor(url)
         webView.loadUrl(url)
@@ -804,10 +874,15 @@ class MainActivity : Activity() {
         webView.settings.userAgentString = if (desktop) DESKTOP_UA else MOBILE_UA
     }
 
-    private fun currentSite(): String = Urls.siteKey(webView.url)
+    /** Site of the current page, from the UI-thread-maintained cache. Safe
+     *  to call from the intercept / JS-bridge threads. */
+    private fun currentSite(): String = Urls.siteKey(currentPageUrl)
 
     private fun shieldOnForCurrentSite(): Boolean =
-        store.shieldEnabled && !store.shieldOffFor(currentSite())
+        ShieldPolicy.isOn(
+            globalEnabled = store.shieldEnabled,
+            siteOff = store.shieldOffFor(currentSite())
+        )
 
     private fun updateShieldButton() {
         val on = shieldOnForCurrentSite()
@@ -873,7 +948,16 @@ class MainActivity : Activity() {
             .show()
     }
 
-    private fun setupWebView() {
+    private fun createWebView(): WebView = WebView(this).apply {
+        layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        isFocusable = true
+        isFocusableInTouchMode = true
+    }
+
+    private fun setupWebView(webView: WebView) {
         val settings = webView.settings
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -898,7 +982,11 @@ class MainActivity : Activity() {
         }
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
-        cookies.setAcceptThirdPartyCookies(webView, true)
+        try {
+            cookies.setAcceptThirdPartyCookies(webView, true)
+        } catch (e: Throwable) {
+            // Some TV WebViews throw here; first-party cookies still work.
+        }
 
         webView.addJavascriptInterface(CosmeticBridge(), "__tela")
         webView.webViewClient = TelaWebViewClient()
@@ -908,13 +996,41 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Destroy the dead WebView and swap in a fresh one, same place/settings. */
+    private fun recreateWebView() {
+        val old = webView
+        val index = browserContainer.indexOfChild(old)
+        browserContainer.removeView(old)
+        try {
+            old.stopLoading()
+            old.destroy()
+        } catch (e: Throwable) {
+            // Already dead; nothing to clean up politely.
+        }
+        webView = createWebView()
+        setupWebView(webView)
+        browserContainer.addView(webView, if (index >= 0) index else 0)
+        streamCandidate = null
+        streamChip.visibility = View.GONE
+        progressBar.visibility = View.GONE
+        val url = currentPageUrl
+        if (browsing && url.isNotBlank() && url != "about:blank") {
+            applyUserAgentFor(url)
+            webView.loadUrl(url)
+        }
+        if (browsing) webView.requestFocus()
+    }
+
     private inner class CosmeticBridge {
         /** Called from injected JS with the classes/ids present on the page. */
         @JavascriptInterface
-        fun hiddenCss(classes: String, ids: String, exceptions: String): String {
-            if (!shieldOnForCurrentSite()) return ""
-            return AdBlocker.hiddenCss(classes, ids, exceptions)
-        }
+        fun hiddenCss(classes: String, ids: String, exceptions: String): String =
+            try {
+                if (!shieldOnForCurrentSite()) ""
+                else AdBlocker.hiddenCss(classes, ids, exceptions)
+            } catch (e: Throwable) {
+                "" // fail open: a cosmetic-filter bug must not kill browsing
+            }
     }
 
     private inner class TelaWebViewClient : WebViewClient() {
@@ -923,21 +1039,48 @@ class MainActivity : Activity() {
             view: WebView,
             request: WebResourceRequest
         ): WebResourceResponse? {
-            val url = request.url.toString()
-            sniffStream(url, view.url ?: "")
-            if (!shieldOnForCurrentSite()) return null
-            val type = Urls.requestType(url, request.isForMainFrame)
-            // Never block the main document itself; a site the user opened
-            // should load even if a list dislikes its domain.
-            if (type == "document") return null
-            val source = view.url ?: ""
-            if (AdBlocker.shouldBlock(url, source, type)) {
-                blockedOnPage++
-                return WebResourceResponse(
-                    "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))
-                )
+            // Runs on a WebView background thread: use only the volatile
+            // page cache, never view/webView, and fail open on any error —
+            // an adblock bug must allow the request, not crash the app.
+            return try {
+                val url = request.url.toString()
+                val source = currentPageUrl
+                sniffStream(url, source)
+                if (!shieldOnForCurrentSite()) return null
+                val type = Urls.requestType(url, request.isForMainFrame)
+                // Never block the main document itself; a site the user
+                // opened should load even if a list dislikes its domain.
+                if (type == "document") return null
+                if (AdBlocker.shouldBlock(url, source, type)) {
+                    blockedOnPage.incrementAndGet()
+                    WebResourceResponse(
+                        "text/plain", "utf-8", ByteArrayInputStream(ByteArray(0))
+                    )
+                } else {
+                    null
+                }
+            } catch (e: Throwable) {
+                null
             }
-            return null
+        }
+
+        /**
+         * The WebView renderer died (common on low-RAM TVs under memory
+         * pressure). Without this the whole app dies to the homescreen;
+         * instead recreate the WebView and reload the current page.
+         */
+        override fun onRenderProcessGone(
+            view: WebView,
+            detail: RenderProcessGoneDetail
+        ): Boolean {
+            if (view !== webView) return true
+            recreateWebView()
+            Toast.makeText(
+                this@MainActivity,
+                "Page renderer restarted — reloading",
+                Toast.LENGTH_SHORT
+            ).show()
+            return true
         }
 
         override fun shouldOverrideUrlLoading(
@@ -961,7 +1104,8 @@ class MainActivity : Activity() {
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-            blockedOnPage = 0
+            currentPageUrl = url
+            blockedOnPage.set(0)
             streamCandidate = null
             streamChip.visibility = View.GONE
             errorDialogShownFor = null
@@ -972,6 +1116,7 @@ class MainActivity : Activity() {
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            currentPageUrl = url
             progressBar.visibility = View.GONE
             addressView.text = url
             tabs[currentTab].url = url
@@ -1023,7 +1168,10 @@ class MainActivity : Activity() {
         }
 
         override fun onReceivedTitle(view: WebView, title: String?) {
-            if (!title.isNullOrBlank()) tabs[currentTab].title = title
+            if (!title.isNullOrBlank()) {
+                currentPageTitle = title
+                tabs[currentTab].title = title
+            }
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
@@ -1197,7 +1345,7 @@ class MainActivity : Activity() {
             url = url,
             kind = kind,
             pageUrl = pageUrl,
-            title = tabs.getOrNull(currentTab)?.title ?: ""
+            title = currentPageTitle
         )
         runOnUiThread {
             if (browsing && !player.isActive) {
@@ -1248,11 +1396,11 @@ class MainActivity : Activity() {
                 background = StateListDrawable().apply {
                     addState(
                         intArrayOf(android.R.attr.state_focused),
-                        rounded(0xFF24344A.toInt(), ACCENT, radius = 14)
+                        rounded(0xFF232E52.toInt(), ACCENT, radius = 14)
                     )
                     addState(
                         intArrayOf(),
-                        rounded(0xFF16202C.toInt(), radius = 14)
+                        rounded(0xFF141B2E.toInt(), radius = 14)
                     )
                 }
                 setPadding(dp(18), dp(12), dp(14), dp(12))
@@ -1268,7 +1416,7 @@ class MainActivity : Activity() {
             }
             val label = TextView(this).apply {
                 text = item.label
-                setTextColor(0xFFE6ECF2.toInt())
+                setTextColor(0xFFF2F4F8.toInt())
                 textSize = 16f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
@@ -1277,7 +1425,7 @@ class MainActivity : Activity() {
                 val (fill, color) = when (item.value) {
                     "On" -> 0xFF14301F.toInt() to GREEN
                     "Off" -> 0xFF331A1A.toInt() to 0xFFF28B82.toInt()
-                    else -> 0xFF1D2A38.toInt() to 0xFFC7D0D9.toInt()
+                    else -> 0xFF1B2340.toInt() to 0xFFCBD5E1.toInt()
                 }
                 row.addView(pill(item.value, fill, color))
             }
@@ -1287,7 +1435,8 @@ class MainActivity : Activity() {
         panelContainer.visibility = View.VISIBLE
         panelCard.translationX = dp(70).toFloat()
         panelCard.alpha = 0f
-        panelCard.animate().translationX(0f).alpha(1f).setDuration(180).start()
+        UiFonts.apply(panelRows)
+        panelCard.animate().translationX(0f).alpha(1f).setDuration(200).start()
         firstRow?.requestFocus()
     }
 
@@ -1393,7 +1542,7 @@ class MainActivity : Activity() {
 
         showPanel(
             webView.title ?: site,
-            "$site · $blockedOnPage blocked on this page",
+            "$site · ${blockedOnPage.get()} blocked on this page",
             items
         )
     }
@@ -1458,7 +1607,7 @@ class MainActivity : Activity() {
                 }
             },
             PanelItem("Clear browsing data") { confirmClearData() },
-            PanelItem("About Tela", "0.1.1") { showAbout() }
+            PanelItem("About Tela", "0.1.2") { showAbout() }
         )
         showPanel(
             "Settings",
@@ -1493,13 +1642,14 @@ class MainActivity : Activity() {
 
     private fun showAbout() {
         AlertDialog.Builder(this)
-            .setTitle("Tela 0.1.1")
+            .setTitle("Tela 0.1.2")
             .setMessage(
                 "A minimal browser for Android TV. No accounts, no telemetry, no ads.\n\n" +
                     "Ad blocking: Brave's adblock-rust engine (MPL-2.0) with EasyList, " +
                     "EasyPrivacy, uBlock filters, Peter Lowe's list and the cookie-banner " +
                     "list. Engine: ${AdBlocker.engineVersion}.\n\n" +
-                    "Video: Media3 ExoPlayer (Apache-2.0) with hardware decoding."
+                    "Video: Media3 ExoPlayer (Apache-2.0) with hardware decoding." +
+                    (lastCrashSummary()?.let { "\n\nLast crash: $it" } ?: "")
             )
             .setPositiveButton("OK", null)
             .show()
@@ -1583,6 +1733,18 @@ class MainActivity : Activity() {
     // ---- Remote keys ----------------------------------------------------------------------
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Back/Escape via key event: the route on older Android and TV
+        // remotes. On API 33+ the system may deliver Back through
+        // OnBackInvokedCallback instead (predictive back, default-on at
+        // targetSdk 36) and never dispatch the key — registerBackCallback
+        // covers that route; handleBackPress dedupes if both ever fire.
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_BACK ||
+                event.keyCode == KeyEvent.KEYCODE_ESCAPE)
+        ) {
+            handleBackPress(event.repeatCount, BACK_SOURCE_KEY)
+            return true
+        }
         if (player.isActive) {
             if (player.handleKey(event)) return true
             return super.dispatchKeyEvent(event)
@@ -1590,7 +1752,6 @@ class MainActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (panelVisible) {
                 when (event.keyCode) {
-                    KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
                     KeyEvent.KEYCODE_MENU -> {
                         hidePanel()
                         return true
@@ -1600,10 +1761,6 @@ class MainActivity : Activity() {
                 }
             }
             when (event.keyCode) {
-                KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
-                    handleBack(event)
-                    return true
-                }
                 KeyEvent.KEYCODE_MENU -> {
                     if (browsing) showBrowserMenu() else showSettings()
                     return true
@@ -1661,11 +1818,61 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun handleBack(event: KeyEvent) {
+    /**
+     * API 33+ system Back (predictive back) bypasses dispatchKeyEvent:
+     * without a registered callback the platform finishes the activity
+     * instead of closing the panel / going back a page (Test Lab run 4,
+     * API 36: Back with the menu panel open destroyed the activity).
+     * Registering routes it into the same logic as the key-event path.
+     * Older Android / TV remotes keep using dispatchKeyEvent; the
+     * manifest opts in via android:enableOnBackInvokedCallback.
+     */
+    private fun registerBackCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val callback = OnBackInvokedCallback {
+            handleBackPress(repeatCount = 0, source = BACK_SOURCE_CALLBACK)
+        }
+        backInvokedCallback = callback
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback
+        )
+    }
+
+    private fun unregisterBackCallback() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        backInvokedCallback?.let {
+            onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+        }
+        backInvokedCallback = null
+    }
+
+    /**
+     * Single entry point for every Back press, whichever route delivered
+     * it. Normally exactly one route fires per press (key dispatch on
+     * old Android/TV, callback on API 33+ predictive back); if some
+     * device ever delivers both for one press, the second arrival via
+     * the OTHER route within 500 ms is dropped so e.g. closing the
+     * panel doesn't also navigate back. Same-route repeats are real
+     * (long-press Back -> menu relies on repeatCount) and pass through.
+     */
+    private fun handleBackPress(repeatCount: Int, source: String) {
+        val now = System.currentTimeMillis()
+        if (source != lastBackSource && now - lastBackHandledAt < 500) return
+        lastBackSource = source
+        lastBackHandledAt = now
+        when {
+            player.isActive ->
+                player.handleKey(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+            panelVisible -> hidePanel()
+            else -> handleBack(repeatCount)
+        }
+    }
+
+    private fun handleBack(repeatCount: Int = 0) {
         when {
             fullscreenView != null -> exitFullscreenVideo()
             cursorMode -> setCursorMode(false)
-            browsing && event.repeatCount >= LONG_PRESS_REPEATS -> showBrowserMenu()
+            browsing && repeatCount >= LONG_PRESS_REPEATS -> showBrowserMenu()
             browsing && webView.canGoBack() -> webView.goBack()
             browsing -> showHome()
             else -> {
@@ -1695,24 +1902,28 @@ class MainActivity : Activity() {
     }
 
     companion object {
-        private const val BG = 0xFF0B0F14.toInt()
-        private const val CARD = 0xFF141D27.toInt()
-        private const val CARD_FOCUS = 0xFF1D2A38.toInt()
-        private const val ACCENT = 0xFFFF7A45.toInt()
+        private const val CRASH_FILE = "last-crash.txt"
+        private const val BG = 0xFF07090F.toInt()
+        private const val CARD = 0xFF121826.toInt()
+        private const val CARD_FOCUS = 0xFF1B2340.toInt()
+        private const val ACCENT = 0xFF8B7CFF.toInt()
+        private const val ACCENT2 = 0xFF38BDF8.toInt()
         private const val GREEN = 0xFF7EE2A0.toInt()
-        private const val MUTED = 0xFF8A97A5.toInt()
+        private const val MUTED = 0xFF94A3B8.toInt()
         private const val LONG_PRESS_REPEATS = 8
+        private const val BACK_SOURCE_KEY = "key"
+        private const val BACK_SOURCE_CALLBACK = "callback"
 
         // Gradient avatar pairs (light -> deep) for bookmark cards.
         private val TILE_GRADIENTS = arrayOf(
-            intArrayOf(0xFFFF8A5C.toInt(), 0xFFE4572E.toInt()),
-            intArrayOf(0xFF4CC9F0.toInt(), 0xFF2E86AB.toInt()),
-            intArrayOf(0xFF7EE2A0.toInt(), 0xFF3FA46A.toInt()),
-            intArrayOf(0xFFB79CED.toInt(), 0xFF7C5CBF.toInt()),
-            intArrayOf(0xFFF28BB4.toInt(), 0xFFC94F7C.toInt()),
-            intArrayOf(0xFF5ED4C5.toInt(), 0xFF2A9D8F.toInt()),
-            intArrayOf(0xFFF4D58A.toInt(), 0xFFD9A441.toInt()),
-            intArrayOf(0xFF8AD8FF.toInt(), 0xFF4361EE.toInt())
+            intArrayOf(0xFF3B2E7A.toInt(), 0xFF241B4D.toInt()),
+            intArrayOf(0xFF14456B.toInt(), 0xFF0C2A44.toInt()),
+            intArrayOf(0xFF0F5132.toInt(), 0xFF09331F.toInt()),
+            intArrayOf(0xFF5B21B6.toInt(), 0xFF3B1478.toInt()),
+            intArrayOf(0xFF831843.toInt(), 0xFF500F2A.toInt()),
+            intArrayOf(0xFF115E59.toInt(), 0xFF0A3A37.toInt()),
+            intArrayOf(0xFF713F12.toInt(), 0xFF472708.toInt()),
+            intArrayOf(0xFF1E3A8A.toInt(), 0xFF12245C.toInt())
         )
 
         const val DESKTOP_UA =

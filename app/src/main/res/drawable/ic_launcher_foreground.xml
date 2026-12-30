@@ -1,13 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Tela mark: a bold geometric T whose stem is a play triangle.
+     Ivory bar, violet-to-blue play stem, on deep ink. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#FF7A45"
-        android:pathData="M54,16 L82,26 L82,54 C82,74 70,86 54,94 C38,86 26,74 26,54 L26,26 Z" />
-    <path
-        android:fillColor="#0B0F14"
-        android:pathData="M46,38 L68,54 L46,70 Z" />
+        android:fillColor="#F2F4F8"
+        android:pathData="M27,29 h54 a5,5 0 0 1 5,5 v4 a5,5 0 0 1 -5,5 h-54 a5,5 0 0 1 -5,-5 v-4 a5,5 0 0 1 5,-5 Z" />
+    <path android:pathData="M44,49 L44,81 a3,3 0 0 0 4.6,2.6 L74,67.6 a3.4,3.4 0 0 0 0,-5.2 L48.6,46.4 A3,3 0 0 0 44,49 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="44"
+                android:startY="46"
+                android:endX="76"
+                android:endY="84"
+                android:startColor="#8B7CFF"
+                android:endColor="#38BDF8"
+                android:type="linear" />
+        </aapt:attr>
+    </path>
 </vector>

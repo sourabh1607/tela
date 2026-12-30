@@ -19,6 +19,7 @@
         android:icon="@mipmap/ic_launcher"
         android:label="Tela"
         android:theme="@style/Theme.Tela"
+        android:enableOnBackInvokedCallback="true"
         android:usesCleartextTraffic="true">
 
         <activity

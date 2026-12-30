@@ -4,7 +4,9 @@ Tela is a minimal, remote-first web browser built only for Android TV.
 No accounts, no telemetry, no news feed, no crypto wallet — just search,
 bookmarks, strong ad blocking, and video playback that doesn't buffer.
 
-- **Homepage:** Google search/address bar + a bookmarks grid. Nothing else.
+- **Homepage:** Google search/address bar + cinematic bookmark cards with
+  real favicons (fetched for bookmarked domains only, cached on the TV).
+  Nothing else. Inter typeface bundled (SIL OFL 1.1).
 - **Ad blocking on by default**, powered by Brave's `adblock-rust` engine
   (the same engine inside Brave Shields) with EasyList, EasyPrivacy,
   uBlock filters, Peter Lowe's list and the cookie-banner list bundled so
@@ -21,7 +23,7 @@ bookmarks, strong ad blocking, and video playback that doesn't buffer.
   (long-press OK) for sites that need a pointer, media keys, menu key.
 - **Light:** system WebView (Chromium, updated by Google), Kotlin + plain
   Views, one live tab in memory (other tabs hibernate as URL + title),
-  per-ABI APKs. Budget: ≤ 8 MB per ABI.
+  per-ABI APKs. Budget: ≤ 50 MB per ABI (actual size ~3.5 MB).
 
 ## Install on the TV (sideload)
 
@@ -40,7 +42,7 @@ try the `arm64-v8a` one first; if it refuses to install, use `armeabi-v7a`.
 1. On the TV: Settings → Device Preferences → About → tap Build 7 times to
    enable Developer options, then enable USB/Network debugging.
 2. From a computer on the same network:
-   `adb connect <TV-IP>:5555` then `adb install tela-0.1.1-arm64-v8a.apk`.
+   `adb connect <TV-IP>:5555` then `adb install tela-0.1.2-arm64-v8a.apk`.
 
 First launch takes a few seconds while the adblock engine compiles the
 bundled filter lists; after that it's cached and starts instantly.

@@ -10,7 +10,7 @@ object NativeAdblock {
     val available: Boolean = try {
         System.loadLibrary("tela_adblock")
         true
-    } catch (e: UnsatisfiedLinkError) {
+    } catch (e: Throwable) {
         false
     }
 
