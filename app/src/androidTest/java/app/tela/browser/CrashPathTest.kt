@@ -408,11 +408,25 @@ class CrashPathTest {
                 }
             }
             assertTrue("tabs row clickable", clickedTabs)
-            // Tab manager actions are icon buttons now (content
-            // descriptions, no "+ New tab" text label).
-            waitForDescription(scenario, "New tab")
-            waitForDescription(scenario, "New private tab")
-            screenshot("10-tab-switcher")
+            if (isPhone) {
+                // Chrome-style tab manager: search pill + New tab button
+                // up front; New private tab lives in the overflow menu.
+                waitForHint(scenario, "Search your tabs")
+                waitForDescription(scenario, "New tab")
+                screenshot("10-tab-switcher")
+                assertTrue(
+                    "tab options overflow clickable",
+                    clickDescription(scenario, "Tab options")
+                )
+                waitForText(scenario, "New private tab")
+                waitForText(scenario, "Close all tabs")
+                screenshot("10b-tab-overflow")
+            } else {
+                // TV tabs panel lists both actions as rows directly.
+                waitForText(scenario, "New tab")
+                waitForText(scenario, "New private tab")
+                screenshot("10-tab-switcher")
+            }
             press(KeyEvent.KEYCODE_BACK)
             Thread.sleep(600)
             assertTrue(
@@ -580,6 +594,44 @@ class CrashPathTest {
             Thread.sleep(400)
         }
         fail("Timed out waiting for description '$description'; saw ${texts(scenario)}")
+    }
+
+    private fun clickDescription(
+        scenario: ActivityScenario<MainActivity>, description: String
+    ): Boolean {
+        var clicked = false
+        scenario.onActivity { activity ->
+            val view = findByDescription(activity.window.decorView, description)
+            clicked = view?.isShown == true && view.performClick()
+        }
+        if (clicked) instrumentation.waitForIdleSync()
+        return clicked
+    }
+
+    private fun waitForHint(
+        scenario: ActivityScenario<MainActivity>, hint: String
+    ) {
+        val deadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < deadline) {
+            var found = false
+            scenario.onActivity { activity ->
+                found = findByHint(activity.window.decorView, hint) != null
+            }
+            if (found) return
+            Thread.sleep(400)
+        }
+        fail("Timed out waiting for hint '$hint'; saw ${texts(scenario)}")
+    }
+
+    private fun findByHint(view: View, hint: String): View? {
+        if (view.visibility != View.VISIBLE) return null
+        if (view is TextView && view.hint?.toString() == hint) return view
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                findByHint(view.getChildAt(i), hint)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun waitForWebViewUrl(
